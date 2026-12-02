@@ -11,7 +11,6 @@ from setproctitle import setproctitle
 
 from openpilot.cereal import log
 from opendbc.car.structs import car
-import openpilot.cereal.messaging as messaging
 from openpilot.common.basedir import BASEDIR
 from openpilot.common.params import Params
 from openpilot.common.swaglog import cloudlog
@@ -24,9 +23,6 @@ def launcher(proc: str, name: str) -> None:
 
     # rename the process
     setproctitle(proc)
-
-    # create new context since we forked
-    messaging.reset_context()
 
     # add daemon name tag to logs
     cloudlog.bind(daemon=name)
@@ -66,12 +62,15 @@ def join_process(process: Process, timeout: float) -> None:
 
 class ManagerProcess(ABC):
   daemon = False
-  sigkill = False
   should_run: Callable[[bool, Params, car.CarParams], bool]
   proc: Process | None = None
   enabled = True
   name = ""
   shutting_down = False
+  # VBSM_EXIT: a process that never honours SIGINT is stopped with SIGKILL at once instead of after the 5 s
+  # grace, which stalls ensure_running(). Upstream dropped its own per-process sigkill on 2026-11-29; the fork
+  # keeps it as an attribute that process_config sets after construction (see _sigkill_on_stop there).
+  sigkill = False
   # VBSM_RESTART: bounded mid-session restarts, see hold_dead_proc()
   restarts = 0
   last_restart = 0.0
@@ -119,7 +118,7 @@ class ManagerProcess(ABC):
       if not self.shutting_down:
         cloudlog.info(f"killing {self.name}")
         if sig is None:
-          sig = signal.SIGKILL if self.sigkill else signal.SIGINT
+          sig = signal.SIGKILL if self.sigkill else signal.SIGINT  # VBSM_EXIT
         self.signal(sig)
         self.shutting_down = True
 
@@ -170,13 +169,14 @@ class ManagerProcess(ABC):
 
 
 class NativeProcess(ManagerProcess):
-  def __init__(self, name, cwd, cmdline, should_run, enabled=True, sigkill=False):
+  launcher: Callable[..., None]
+
+  def __init__(self, name, cwd, cmdline, should_run, enabled=True):
     self.name = name
     self.cwd = cwd
     self.cmdline = cmdline
     self.should_run = should_run
     self.enabled = enabled
-    self.sigkill = sigkill
     self.launcher = nativelauncher
 
   def start(self) -> None:
@@ -195,12 +195,13 @@ class NativeProcess(ManagerProcess):
 
 
 class PythonProcess(ManagerProcess):
-  def __init__(self, name, module, should_run, enabled=True, sigkill=False):
+  launcher: Callable[..., None]
+
+  def __init__(self, name, module, should_run, enabled=True):
     self.name = name
     self.module = module
     self.should_run = should_run
     self.enabled = enabled
-    self.sigkill = sigkill
     self.launcher = launcher
 
   def start(self) -> None:
@@ -220,16 +221,13 @@ class PythonProcess(ManagerProcess):
 class DaemonProcess(ManagerProcess):
   """Python process that has to stay running across manager restart.
   This is used for athena so you don't lose SSH access when restarting manager."""
-  def __init__(self, name, module, param_name, enabled=True):
+  def __init__(self, name, module, param_name, should_run, enabled=True):
     self.name = name
     self.module = module
     self.param_name = param_name
     self.enabled = enabled
     self.params = None
-
-  @staticmethod
-  def should_run(started, params, CP):
-    return True
+    self.should_run = should_run
 
   def start(self) -> None:
     if self.params is None:

@@ -7,7 +7,8 @@ on firmware ed4e39b7 with the 12V input live: F3=0 collapses draw from ~2A to
 retrains to L0 first try. The bridge itself stays enumerated on USB-C power
 throughout, so detection and this CLI keep working with the rails down.
 Upstream pinned firmware 8516b768 on 2026-10-18: F3=1 is the same request as
-upstream's own flash.link_up(), but F3=0 (the cut) is unverified on it.
+upstream's former flash.link_up() (deleted upstream 2026-11-29; link_up() below is
+that function, kept here), but F3=0 (the cut) is unverified on it.
 
 Only a bridge on a custom runtime firmware is ever touched: never the ROM
 bootloader (hardwared's flasher may be driving it) and never an unknown
@@ -23,13 +24,35 @@ Exit: 0 ok, 1 failed, 2 not on the bus (status), 3 refused (not on a runtime fir
 """
 import ctypes
 import fcntl
+import os
 import struct
 import sys
 import time
 
 sys.path.insert(0, "/data/openpilot")
 from openpilot.system.hardware.chestnut.flash import (find_chestnut, open_device, Ctrl,  # noqa: E402
-                                                      USBDEVFS_CONTROL, link_up, in_rom_bootloader)
+                                                      USBDEVFS_CONTROL, in_rom_bootloader)
+
+
+def link_up() -> bool:
+  """VBSM_GPU_IDLE: F3=1 (rails on), then True if the PCIe LTSSM reads L0. A copy of upstream's flash.link_up(),
+  which upstream deleted on 2026-11-29; without it this script could not even start."""
+  try:
+    path, _, _ = find_chestnut()
+    if path is None:
+      return False
+    fd = open_device(path)
+  except (OSError, RuntimeError):
+    return False
+  try:
+    fcntl.ioctl(fd, USBDEVFS_CONTROL, Ctrl(0x40, 0xF3, 1, 0, 0, 2000, None))
+    buf = (ctypes.c_ubyte * 1)()
+    fcntl.ioctl(fd, USBDEVFS_CONTROL, Ctrl(0xC0, 0xE4, 0xB450, 0, 1, 1000, ctypes.cast(buf, ctypes.c_void_p)))
+    return buf[0] == 0x78  # LTSSM L0
+  except OSError:
+    return False
+  finally:
+    os.close(fd)
 
 
 def _runtime_bridge():

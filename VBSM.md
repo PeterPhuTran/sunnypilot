@@ -77,7 +77,7 @@ Managed files:
 | `openpilot/system/manager/process_config.py` | daemon registration (onroad-only, gated on the calibration file) |
 | `openpilot/selfdrive/car/card.py` | folds BSM state into `carState` |
 | `openpilot/selfdrive/selfdrived/selfdrived.py` | alert plumbing |
-| `openpilot/selfdrive/ui/mici/layouts/settings/toggles.py` | settings UI |
+| `openpilot/selfdrive/ui/mici/layouts/settings/driving.py` | settings UI (`toggles.py` until 2026-11-29) |
 | `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | cabin-camera preview while signalling |
 | `openpilot/system/athena/athenad.py` | privacy guards (`VBSM_PRIVACY`) |
 | `openpilot/sunnypilot/modeld_v2/modeld.py` | eGPU integration (MODS.md §4); no BSM code (`VBSM_COMPAT` retired) |

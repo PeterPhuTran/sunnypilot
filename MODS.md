@@ -19,7 +19,7 @@ A fine-tuned YOLOv10n watches the rear side windows through the cabin camera and
 "car in blindspot" chime/indicator — vehicle detection for a car with no factory BSM. Full design,
 calibration data, and refuted approaches in [VBSM.md](VBSM.md).
 Files: `vision_bsm.py` (daemon), `card.py` (carState injection), `selfdrived.py` (chime, marker
-`VBSM`), `process_config.py` (process entries), `toggles.py` (settings), `augmented_road_view.py`
+`VBSM`), `process_config.py` (process entries), `driving.py` (settings; `toggles.py` until 2026-11-29), `augmented_road_view.py`
 (cabin preview + chevrons).
 
 Its three outputs are independently switchable from the on-device toggles page, because they suit
@@ -140,8 +140,11 @@ two on-demand paths. Honest failures, not faked successes.
   rails-off), and a SIGINT that lands inside a synchronous libusb transfer is only honoured when the
   transfer returns, so the odd `signal 9` can still appear — expect the common case, not 100 %.
   `process_config.py`: upstream's `backup_manager` blocks in `rk.keep_time()` inside `asyncio.run` and
-  never sees SIGINT, so it was SIGKILLed after 5 s at every drive start; it is now `sigkill=True`, the
-  same outcome without the stall (upstream fix would be `await asyncio.sleep(1.0)` in its main loop).
+  never sees SIGINT, so it was SIGKILLed after 5 s at every drive start; it is now stopped with SIGKILL at once, the
+  same outcome without the stall (upstream fix would be `await asyncio.sleep(1.0)` in its main loop). Upstream removed
+  the per-process `sigkill=` argument on 2026-11-29 (a `sigkill=True` left in `process_config.py` would have been a
+  TypeError at manager start), so `process.py` keeps it as a `ManagerProcess.sigkill` class attribute read in `stop()`,
+  and `process_config.py` sets it with `_sigkill_on_stop(...)`.
   Acceptance: at car-off `modeld_tinygrad is dead with 0` and no `signal 9` for it; at drive start a
   single `sending signal 9 to backup_manager` with no preceding `signal 2`.
 - `VBSM_BOOTCAUSE` (2026-09-20): why did the device boot? On 2026-09-20 16:47 PT the SoM came back 76 s
@@ -254,6 +257,37 @@ model that outputs an action, the curvature is now the action's lateral accelera
 (it was `max(1.0, v_ego)**2`), so it is smaller below 2.5 m/s. The merge was clean and carries that line unchanged.
 Upstream also changed `modeld_v2/helpers.py` and `convert_upstream_pkl.py`, which the fork does not manage. This is the
 last hand port for a clean merge: the workflow now does this merge itself (see the top of this file).
+
+#### Port note — 2026-12-01 onto sunnypilot `2ee18a82` (openpilot 0.11.3: AGNOS 20.6, comma four UI, tinygrad)
+Upstream synced openpilot 0.11.3 on 2026-11-29 (1,663 files) and the daily port stopped on seven managed files (11
+conflict blocks) plus a rename. Substantive changes to the fork layer:
+- AGNOS 19.9 -> 20.6: the update flashes the new OS to the inactive slot while staging, and the first boot swaps to
+  it (two reboots). The new UI imports `raylib_nb`, which only the new OS ships, so the Pi canary's import test cannot
+  run against the old OS: since 2026-12-01 it skips that test for an OS update, allows for both reboots, then
+  import-tests on the new OS.
+- UI (`raylib_nb`, CPU drawing, left side panel): §5 (chip moved, wheel/dmoji code retired, a tuple passed to raylib
+  fixed), §8 (adopted upstream, `cameraview.py` left the managed set), §9 (alert filter rewired). The window view's
+  zone crop still works on the CPU renderer: `rl.cpu.nv12` clips to the scissor and an oversized destination costs
+  under 1 ms (measured headless on the Pi), and `flip_x` mirrors like the old negative source width.
+- `toggles.py` became `layouts/settings/driving.py` (`DrivingLayoutMici`; upstream moved the metric and recording
+  toggles elsewhere); the blind spot rows and `BigConfigControl` moved with it.
+- `process.py` / `process_config.py`: upstream removed the `sigkill=` argument (§3, `VBSM_EXIT`).
+- tinygrad bump (first since 10-19): `support.usb._host_block` is gone (§4 recovery reads the host block from
+  `Compiled.link_bufs`), `flash.link_up()` is gone (§4 parked power-off keeps a copy). Catalog models load through the
+  plain-artifact loader, whose header and extras hold no tinygrad classes, so the `schedule/` -> `codegen/` move cannot
+  break them; the boot caches (`.cache`) key on the tinygrad source hash, so the first drive is cold for both models
+  (the +60 s budgets of `VBSM_GPU_COLDCACHE` apply). Known gap, not changed: the new tinygrad also waits for the
+  previous run through a fence compiled into each schedule, and that fence takes `Compiled.wait_timeout_ms` (30 s),
+  not the `AMDDevice.wait_timeout_ms = 3000` that modeld sets (upstream has the same gap). The USB fail-fast error
+  word still ends a run at once (the 10-20..10-30 failure mode), but a true GPU hang would now stall modeld until
+  ui_watchdog's 15 s freeze backstop instead of about 3 s. Setting the base value would also shorten the SoC GPU's
+  waits; untested, so left for a measured change.
+- athenad: upstream moved the file-name checks into the RPC schema; the `dcamera` refusal now opens the upload loop.
+  The new live stream (`startStream`) still sends only `wideRoad`.
+- Clean three-way merges: card, selfdrived (startup cruise-cancel alert), hardwared, pandad, modeld (light-frame warp,
+  `speed_limit` input, turn repulse), process_config.
+- Guards added to the port's verify step (master): tinygrad imports and keyword arguments of upstream callables in
+  managed files are checked like the openpilot imports already were.
 
 ## 4. eGPU (chestnut) integration — `VBSM_GPU_*`
 The enclosure runs from the 12 V accessory outlet, which shaped everything (measured ~0.45 Ω supply
@@ -504,7 +538,9 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   60 s, at most 3 per modeld; native adapters only (a legacy adapter keeps its queues through
   `reset_warmup_buffers()`). How: read the bridge (12 V and PCIe L0 through `chestnut_raw()`, else stop before
   tinygrad), let libusb finish the batch transfers in flight (1 s, then cancel; a never-submitted one is marked
-  idle), then tinygrad's own hang recovery on its error-state path (`is_err_state`, then
+  idle; the two transfers are read from the link's host block, `Compiled.link_bufs[to_name(dev.device, "usb_host")]`
+  since the 2026-11-29 tinygrad, which removed `support.usb._host_block`), then tinygrad's own hang recovery on its
+  error-state path (`is_err_state`, then
   `_collect_interrupts(reset=True)`: MEC reset without the graceful 10 s dequeue waits, SDMA re-init, rings,
   timelines, error word, `usb_reset`), so an attempt stays well under a second and far from ui_watchdog's 15 s freeze
   kill. Check: the model must give, twice and from a zeroed state, the same outputs as its load-time warmup for the
@@ -551,7 +587,8 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   rail command while the firmware is out of date (unless the flasher gave up after its 3 attempts; the rails then
   resume on the old firmware, where F3 was validated) or while `flash.py` runs, and `chestnut_power.py` refuses
   (exit 3) any bridge that is not on a custom runtime firmware, the ROM bootloader included, re-checked at the moment
-  of the command. On 8516b768 the F3=0 rail cut is accepted: 40 of 40 `chestnut gpu rails cmd=off` succeeded from
+  of the command. Upstream deleted `flash.link_up()` on 2026-11-29; `chestnut_power.py` keeps its own copy (F3=1, then
+  LTSSM must read L0), because the import alone stopped every `on`/`off`/`status`. On 8516b768 the F3=0 rail cut is accepted: 40 of 40 `chestnut gpu rails cmd=off` succeeded from
   2026-10-20 to 10-23. Still unmeasured: the ~1 mA in `chestnut_power.py status` after a park of 120 s or more with
   12 V held.
 
@@ -563,24 +600,26 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   distance-button press always cycles following distance.
 - `hud_renderer.py` set speed (2026-09-08): shown while engaged and whenever cruise is *resumable* — ACC main on with a retained set speed (`carState.cruiseState.available`) — hidden otherwise after the stock 2.5 s fade, so the driver sees what RES will bring back.
 - **Persistent set speed** (`hud_renderer.py`): the cruise set-speed no longer fades 2.5 s after a
-  change; it stays up whenever engaged. Known cost since 2026-10-19: upstream's `LongIndicator` (lead car, green when
-  the e2e plan leads, distance bars) yields to top icons, so with the set speed always up it never shows while
-  engaged. `set_should_draw(True)` in augmented_road_view would bring it back (its slot is free).
+  change; it stays up whenever engaged (and while resumable, above). Since 2026-11-29 upstream fades the set speed
+  out while disengaged; the fork does not apply that fade, because a resumable speed is shown disengaged on purpose.
+  The 2026-10-19 cost (upstream's `LongIndicator` yielding to the always-up set speed) is gone: upstream moved the
+  indicator, the dmoji and the wheel into a black side panel on the left, where nothing overlaps them (they only yield
+  to top icons when the navigation panel takes that space).
 - **Gap-profile chip** (`hud_renderer.py` + `augmented_road_view.py` + `selfdrived.py`): top-right
+  (since 2026-11-29 left of the confidence ball, which now runs up and down the right edge of the camera view)
   blue-bar indicator — one bar = aggressive, two = standard, three = relaxed — reading the
   personality live from selfdrived's own state. Tap to cycle; selfdrived picks it up through upstream's
   10 Hz params thread, and the chip's flash is the feedback (the personality alert fires for the wheel
   button; the fork's own 1 Hz re-read rarely gets there first). A chip tap is not also the road view's
   tap-to-home (until 2026-10-19 it hid the road view for ~6 s), and a tap on a dialog pushed over the
   road view never reaches the chip.
-- **Dimmed wheel** (`hud_renderer.py`): the bottom-left steering wheel stays visible while disengaged, dimmed to
-  45 % instead of sliding away (it used to double as the driving-mode badge; the flask is gone with experimental
-  mode). A blind spot still takes the slot. The steer-required critical wheel is untouched.
-- **Driver-monitoring face relocated** (`augmented_road_view.py` + `hud_renderer.py`): the dmoji
-  moved from top-left (where the persistent set-speed kept it hidden whenever engaged) to the
-  bottom-right eGPU slot; it appears once the eGPU status icon fades (with nothing to show the fade resets, so
-  a drive that ended with the icon up cannot hide the dmoji for the whole next drive). The eGPU icon also lingers
-  6 s after a state change (was 2.5 s) so its color is actually readable.
+- **Dimmed wheel** and **driver-monitoring face relocated** (RETIRED 2026-11-29): upstream's new side panel does both
+  (the wheel dims while disengaged and turns green when engaged; the dmoji sits above it and is never covered), so the
+  fork's wheel and dmoji code is gone. The eGPU icon (now bottom-left of the camera view) still lingers 6 s after a
+  state change (upstream 2.5 s) so its color is readable (`CHESTNUT_PERSISTENCE`).
+- **raylib_nb** (2026-11-29): upstream's UI moved from `pyray` to `raylib_nb`, which takes only its own `Vector2`,
+  `Rectangle` and `Color`: a plain tuple (a `MousePos` included) raises TypeError and crashes the UI. The chip tap
+  converts the touch position with `rl.Vector2(...)` as upstream's own code does.
 - **Active model names** (`layouts/home.py`): the home screen names both driving-model slots on the
   version line beside the commit hash — the SoC model, plus the big GPU model when the chestnut is
   attached (e.g. `wmiv12 / bmv4`). Short catalog names (`internalName`) only: `displayName` runs to
@@ -654,7 +693,12 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   that the shipped reader matches the pickle format. Never pin the driving-model pickles the same
   way: those come from the model catalog, not the tree.
 
-### 8. Camera view reader-slot pool — `VBSM_VIPC_POOL`
+### 8. Camera view reader-slot pool — `VBSM_VIPC_POOL` (RETIRED 2026-11-29: adopted upstream)
+- **Retired**: upstream's camera view base class (`selfdrive/ui/onroad/cameraview.py`, which the mici view now
+  extends) builds one `VisionIpcClient` per stream at start and reuses it for every switch ("destroying a
+  VisionIpcClient doesn't reclaim its msgq reader slot"), so `mici/onroad/cameraview.py` left the managed set. The
+  port's verify step counts one `VisionIpcClient(` in the base class and none in the mici view, so a regression
+  upstream stops the port. The history below is kept for that check.
 - **What** (`selfdrive/ui/mici/onroad/cameraview.py`): the mici camera view keeps one
   `VisionIpcClient` per stream and reuses it on every road / wide / cabin switch, instead of
   building a new client per switch. Idle pooled clients that are neither on screen nor pending are
@@ -692,7 +736,7 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   priority over the blind spot window view and the low-speed wide camera. Leaving reverse
   returns to the road camera through the same switch path, so a switch still in flight is cancelled
   rather than landing late (`_cancel_pending_switch`).
-- **Switch**: `reverse_view` in `/data/vision_bsm.json`, default on, set from the toggles page
+- **Switch**: `reverse_view` in `/data/vision_bsm.json`, default on, set from the driving settings page
   ("driver camera in reverse"). A missing, unreadable or malformed file (valid JSON that is not an object) reads
   as on. With `NavigationEnabled` on (default off) upstream's navigation panel narrows the mirror, as it does the
   blind spot window view (not changed).
@@ -702,7 +746,10 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   (engagement stays blocked), the `reverseGear/noEntry` alert shown on an engage attempt is untouched, and every other
   alert draws as before. The alert also kept the screen awake (sunnypilot's onroad brightness timer resets while an
   alert shows), so the view resets that timer itself while in reverse. With `reverse_view` off the alert behaves as
-  stock. Test: `pending/reverse-alert/test_reverse_alert.py`; `pending/reverse-alert-2s/test_reverse_alert_2s.py` runs
+  stock. Since 2026-11-29 the mici renderer gets its alert from a module-level `get_alert()` it imports and calls by
+  name in `will_render()` and `_render()` (the old `get_alert` method is gone, so the fork's override would silently
+  never run): `ReverseAlertRenderer` runs both with that name pointed at its filter for the call only, and the
+  port's verify step checks the two calls are still there. Test: `pending/reverse-alert/test_reverse_alert.py`; `pending/reverse-alert-2s/test_reverse_alert_2s.py` runs
   the same cases with the timeout read from the file.
 - **Trust rule**: as for the window view, the gear only counts while `carState` is alive and valid,
   so a frozen `carState` cannot hold the cabin view on screen.
@@ -748,7 +795,7 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   the real mici UI headless. The old `pending/hold-restart/test_hold_restart.py` fails on upstream's new bookmark
   (`_active_alpha`).
 
-## Managed files (23) and markers
+## Managed files (22) and markers
 
 | File | Mods | Markers |
 |---|---|---|
@@ -756,16 +803,15 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
 | `openpilot/sunnypilot/vision_bsm.py` | §1 (additive file) | — |
 | `openpilot/sunnypilot/ui_watchdog.py` | §3, §4 wedge backstop (additive file) | `VBSM_WATCHDOG`, `VBSM_RESTART`, `VBSM_GPU_WEDGE`, `VBSM_GPU_COLDWAIT`, `VBSM_GPU_COLDCACHE` |
 | `openpilot/sunnypilot/chestnut_power.py` | §4 (additive file) | `VBSM_GPU_IDLE` |
-| `openpilot/system/manager/process.py` | §3 | `VBSM_RESTART` |
-| `openpilot/system/manager/process_config.py` | §1, §2b, §3 process entries, backup_manager sigkill | `VBSM_EXIT`, `VBSM_PARKWATCH` |
+| `openpilot/system/manager/process.py` | §3 | `VBSM_RESTART`, `VBSM_EXIT` |
+| `openpilot/system/manager/process_config.py` | §1, §2b, §3 process entries, backup_manager SIGKILL on stop | `VBSM_EXIT`, `VBSM_PARKWATCH` |
 | `openpilot/selfdrive/car/card.py` | §1 | — |
 | `openpilot/selfdrive/selfdrived/selfdrived.py` | §1 chime, §4 big-model alerts + latch + settle gate + recovery ready, §5 personality re-read | `VBSM_CHIME_HOLD`, `VBSM_CONFIG`, `VBSM_GPU_ALERTS`, `VBSM_SETTLE_GATE`, `VBSM_GPU_RECOVER`, `VBSM_HUD` |
 | `openpilot/sunnypilot/models/fetcher.py` | §6 offline fetch backoff | `VBSM_QUIET` |
-| `openpilot/selfdrive/ui/mici/layouts/settings/toggles.py` | §1, §9 settings | `BigConfigControl`, `VBSM_REVERSE_CAM` |
+| `openpilot/selfdrive/ui/mici/layouts/settings/driving.py` | §1, §9 settings | `BigConfigControl`, `VBSM_REVERSE_CAM` |
 | `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | §1 preview, §5 profile-chip tap, §9 reverse view, §10 hold to restart | `BSM_STATE_PATH`, `VBSM_HUD`, `VBSM_REVERSE_CAM`, `VBSM_HOLD_RESTART` |
 | `openpilot/selfdrive/ui/mici/onroad/hud_renderer.py` | §5 | `VBSM_HUD` |
 | `openpilot/selfdrive/ui/mici/layouts/home.py` | §5 parked voltage | `VBSM_HUD` |
-| `openpilot/selfdrive/ui/mici/onroad/cameraview.py` | §8 reader-slot pool | `VBSM_VIPC_POOL` |
 | `openpilot/system/athena/athenad.py` | §2; §6 oversized-log skip | `VBSM_PRIVACY`, `VBSM_QUIET` |
 | `openpilot/sunnypilot/modeld_v2/modeld.py` | §4 cap, upstream retry + session gate, readiness, 12 V grace, cold-boot wait, cold cache, firmware gate, in-session recovery; §3 exit; §6 levels | `VBSM_GPU_PPT`, `VBSM_GPU_FALLBACK`, `VBSM_GPU_READY`, `VBSM_GPU_12V_GRACE`, `VBSM_GPU_COLDWAIT`, `VBSM_GPU_COLDCACHE`, `VBSM_GPU_FW_GATE`, `VBSM_GPU_RECOVER`, `VBSM_EXIT`, `VBSM_LOG_LEVEL` |
 | `openpilot/system/hardware/hardwared.py` | §2b park, §3 boot cause, §4 idle power + flash hold + cycle guard, §6 shutdown debounce + rails/flash log level | `VBSM_GPU_IDLE`, `VBSM_CYCLE_GUARD`, `VBSM_PARK`, `VBSM_LOG_LEVEL`, `VBSM_BOOTCAUSE` |
@@ -774,7 +820,8 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
 | `openpilot/system/hardware/power_monitoring.py` | §2b parked energy budget | `VBSM_PARK` |
 | `openpilot/selfdrive/locationd/locationd.py` | §4 bounded lockout, buffered message validity | `VBSM_LOC_CAP`, `VBSM_LOC_VALID` |
 
-Retired: the eGPU retry family (§4, 2026-10-19, upstream's retry adopted): `VBSM_GPU_KICK`, `VBSM_GPU_KICK_ARMED`,
+Retired: `VBSM_VIPC_POOL` and `mici/onroad/cameraview.py` (§8, 2026-11-29, upstream's camera view pools its
+clients); the HUD's dimmed wheel and relocated dmoji (§5, 2026-11-29, upstream's side panel); the eGPU retry family (§4, 2026-10-19, upstream's retry adopted): `VBSM_GPU_KICK`, `VBSM_GPU_KICK_ARMED`,
 `VBSM_GPU_RETRY`, `VBSM_GPU_KICK_REQUEST`, `VBSM_GPU_LATE`, `VBSM_GPU_LOCK_RETRY`, `VBSM_GPU_HUD_TAP`, the load-fail
 ladder, the veto and strike files, and hardwared's `Offroad_ChestnutUncompiled` filter (upstream removed the alert);
 `VBSM_EXP_TOGGLE` / `VBSM_LKAS_REPURPOSED` and the driving-mode badge (§5, 2026-10-19, when upstream b50b82f9 made
