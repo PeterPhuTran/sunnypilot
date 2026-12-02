@@ -605,21 +605,18 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   The 2026-10-19 cost (upstream's `LongIndicator` yielding to the always-up set speed) is gone: upstream moved the
   indicator, the dmoji and the wheel into a black side panel on the left, where nothing overlaps them (they only yield
   to top icons when the navigation panel takes that space).
-- **Gap-profile chip** (`hud_renderer.py` + `augmented_road_view.py` + `selfdrived.py`): top-right
-  (since 2026-11-29 left of the confidence ball, which now runs up and down the right edge of the camera view)
-  blue-bar indicator — one bar = aggressive, two = standard, three = relaxed — reading the
-  personality live from selfdrived's own state. Tap to cycle; selfdrived picks it up through upstream's
-  10 Hz params thread, and the chip's flash is the feedback (the personality alert fires for the wheel
-  button; the fork's own 1 Hz re-read rarely gets there first). A chip tap is not also the road view's
-  tap-to-home (until 2026-10-19 it hid the road view for ~6 s), and a tap on a dialog pushed over the
-  road view never reaches the chip.
+- **Gap-profile chip** (RETIRED 2026-12-02): upstream's side panel (`long_indicator.py`, since the 2026-11-29
+  sync) shows the following distance live: one to three bars under the car icon, lit from selfdriveState. So the
+  fork's top-right chip, its tap to cycle, and selfdrived's 1 Hz personality re-read are gone. A tap on the road
+  view where the chip was now does what upstream does there. The wheel's distance button and the driving settings
+  still change the following distance, and upstream's 10 Hz params thread adopts a settings change.
 - **Dimmed wheel** and **driver-monitoring face relocated** (RETIRED 2026-11-29): upstream's new side panel does both
   (the wheel dims while disengaged and turns green when engaged; the dmoji sits above it and is never covered), so the
   fork's wheel and dmoji code is gone. The eGPU icon (now bottom-left of the camera view) still lingers 6 s after a
   state change (upstream 2.5 s) so its color is readable (`CHESTNUT_PERSISTENCE`).
 - **raylib_nb** (2026-11-29): upstream's UI moved from `pyray` to `raylib_nb`, which takes only its own `Vector2`,
-  `Rectangle` and `Color`: a plain tuple (a `MousePos` included) raises TypeError and crashes the UI. The chip tap
-  converts the touch position with `rl.Vector2(...)` as upstream's own code does.
+  `Rectangle` and `Color`: a plain tuple (a `MousePos` included) raises TypeError and crashes the UI. Fork code
+  converts a touch position with `rl.Vector2(...)` as upstream's own code does.
 - **Active model names** (`layouts/home.py`): the home screen names both driving-model slots on the
   version line beside the commit hash — the SoC model, plus the big GPU model when the chestnut is
   attached (e.g. `wmiv12 / bmv4`). Short catalog names (`internalName`) only: `displayName` runs to
@@ -775,7 +772,7 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   early or moved past 60 px now does nothing on release and logs `VBSM_HOLD_RESTART: hold ended without the prompt
   after <s> s, moved <px> px: <why>` (released / moved / covered or scrolled / view not drawn). A hold on the chestnut
   icon opens the prompt like anywhere else (its own tap/hold gestures were retired 2026-10-19); the release of a hold
-  that opened the prompt does nothing else (no personality cycle, no bookmark, no tap-to-home: the flags stay set until
+  that opened the prompt does nothing else (no bookmark, no tap-to-home: the flags stay set until
   the next press, because the parent view handles a frame's events after this icon); the prompt opens once per touch.
   Only a touch the road view itself owns counts: one made over a pushed widget (the prompt itself) or one the main
   scroller took before the lock (a drag of more than 12 px to the right in the first 0.5 s) is never a hold, and a touch
@@ -806,10 +803,10 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
 | `openpilot/system/manager/process.py` | §3 | `VBSM_RESTART`, `VBSM_EXIT` |
 | `openpilot/system/manager/process_config.py` | §1, §2b, §3 process entries, backup_manager SIGKILL on stop | `VBSM_EXIT`, `VBSM_PARKWATCH` |
 | `openpilot/selfdrive/car/card.py` | §1 | — |
-| `openpilot/selfdrive/selfdrived/selfdrived.py` | §1 chime, §4 big-model alerts + latch + settle gate + recovery ready, §5 personality re-read | `VBSM_CHIME_HOLD`, `VBSM_CONFIG`, `VBSM_GPU_ALERTS`, `VBSM_SETTLE_GATE`, `VBSM_GPU_RECOVER`, `VBSM_HUD` |
+| `openpilot/selfdrive/selfdrived/selfdrived.py` | §1 chime, §4 big-model alerts + latch + settle gate + recovery ready | `VBSM_CHIME_HOLD`, `VBSM_CONFIG`, `VBSM_GPU_ALERTS`, `VBSM_SETTLE_GATE`, `VBSM_GPU_RECOVER`, `VBSM_HUD` |
 | `openpilot/sunnypilot/models/fetcher.py` | §6 offline fetch backoff | `VBSM_QUIET` |
 | `openpilot/selfdrive/ui/mici/layouts/settings/driving.py` | §1, §9 settings | `BigConfigControl`, `VBSM_REVERSE_CAM` |
-| `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | §1 preview, §5 profile-chip tap, §9 reverse view, §10 hold to restart | `BSM_STATE_PATH`, `VBSM_HUD`, `VBSM_REVERSE_CAM`, `VBSM_HOLD_RESTART` |
+| `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | §1 preview, §9 reverse view, §10 hold to restart | `BSM_STATE_PATH`, `VBSM_HUD`, `VBSM_REVERSE_CAM`, `VBSM_HOLD_RESTART` |
 | `openpilot/selfdrive/ui/mici/onroad/hud_renderer.py` | §5 | `VBSM_HUD` |
 | `openpilot/selfdrive/ui/mici/layouts/home.py` | §5 parked voltage | `VBSM_HUD` |
 | `openpilot/system/athena/athenad.py` | §2; §6 oversized-log skip | `VBSM_PRIVACY`, `VBSM_QUIET` |

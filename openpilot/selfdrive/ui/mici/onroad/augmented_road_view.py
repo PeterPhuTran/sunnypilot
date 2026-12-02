@@ -41,7 +41,7 @@ DRIVER_CAM = VisionStreamType.VISION_STREAM_CABIN
 BSM_PARAM_INTERVAL = 2.0  # seconds between blind spot camera config checks
 REVERSE_ALERT_S = 2.0  # VBSM_REVERSE_CAM: how long the full-size "Reverse" alert may cover the cabin view
 HOLD_RESTART_S = 3.0  # VBSM_HOLD_RESTART: hold a finger still on the road view this long for the restart prompt
-HOLD_RESTART_SLOP_PX = 20  # farther than this before the lock and the touch is a swipe, not a hold (the profile-chip tap tolerance)
+HOLD_RESTART_SLOP_PX = 20  # farther than this before the lock and the touch is a swipe, not a hold
 HOLD_RESTART_LOCK_S = 0.5  # still this long: the touch locks as a hold (no scroll, no bookmark, no tap) and shows its progress ring
 HOLD_RESTART_LOCKED_SLOP_PX = 60  # a locked hold may drift this far (a finger resting through 3 s of road bumps) before it cancels
 HOLD_RING_R = 46  # progress ring radius, px
@@ -152,8 +152,8 @@ class BookmarkIcon(Widget):
                        f"moved {self._hold_moved_px:.0f} px: {why}")
 
   def _parent_touch_ok(self) -> bool:
-    """VBSM_HOLD_RESTART / VBSM_HUD: a widget pushed over the road view (the restart prompt itself) turns the road
-    view's touches off but not this icon's, so the gestures that act (prompt, profile chip) check the road view."""
+    """VBSM_HOLD_RESTART: a widget pushed over the road view (the restart prompt itself) turns the road view's touches
+    off but not this icon's, so the gesture that acts (the prompt) checks the road view."""
     cb = getattr(self, "parent_touch_valid", None)
     return cb is None or bool(cb())
 
@@ -266,21 +266,6 @@ class BookmarkIcon(Widget):
       self._is_swiping_left = False
 
     elif mouse_event.left_released:
-      # VBSM_HUD: a tap (no meaningful swipe) on the profile chip cycles the
-      # driving personality; same decrement direction as the wheel button.
-      # selfdrived re-reads the param on its periodic config check.
-      # (this handler is BookmarkIcon's -- it receives all road-view touches;
-      # the parent view injects hud_renderer after construction. A bare
-      # self._hud_renderer here crashed the whole UI on any tap: BookmarkIcon
-      # never had that attribute.)
-      hud = getattr(self, "hud_renderer", None)
-      if hud is not None and self._is_swiping and abs(self._swipe_start_x - self._swipe_current_x) < 20 and self._parent_touch_ok():
-        chip = hud.profile_chip_rect
-        # raylib_nb takes only its own Vector2 (MousePos is a tuple and raises TypeError)
-        if chip.width > 0 and rl.check_collision_point_rec(rl.Vector2(mouse_event.pos.x, mouse_event.pos.y), chip):
-          cur = int(ui_state.sm['selfdriveState'].personality.raw)
-          ui_state.params.put("LongitudinalPersonality", (cur - 1) % 3)
-          self._interacting = True  # the parent's click (scroll to home) must not fire for a chip tap
       if self._is_swiping and self._state == BookmarkState.DRAGGING:
         swipe_distance = self._swipe_start_x - self._swipe_current_x
 
@@ -394,9 +379,7 @@ class AugmentedRoadView(CameraView):
     self._navigation = NavigationPanel()
     self._model_renderer = ModelRenderer()
     self._hud_renderer = HudRenderer()
-    # VBSM_HUD: the profile-chip tap target lives in BookmarkIcon's touch
-    # handler (the only receiver of road-view touches); give it the renderer
-    self._bookmark_icon.hud_renderer = self._hud_renderer
+    # VBSM_HOLD_RESTART: BookmarkIcon receives every road-view touch; the hold checks the road view's own touch state
     self._bookmark_icon.parent_touch_valid = lambda: self.enabled and self._touch_valid()
     self._long_indicator = LongIndicator()
     self._alert_renderer = ReverseAlertRenderer()

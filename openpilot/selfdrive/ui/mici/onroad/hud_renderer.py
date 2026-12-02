@@ -11,7 +11,6 @@ from openpilot.system.ui.lib.multilang import tr
 from openpilot.system.ui.lib.text_measure import measure_text_cached
 from openpilot.system.ui.widgets import Widget
 from openpilot.common.filter_simple import FirstOrderFilter
-from openpilot.cereal import log  # VBSM_HUD: the profile chip's personality names (upstream dropped the import)
 
 
 # Constants
@@ -22,8 +21,6 @@ CRUISE_DISABLED_CHAR = '–'
 SET_SPEED_PERSISTENCE = 2.5  # seconds
 # VBSM_HUD: how long the chestnut status icon lingers after a state change, so the state is readable
 CHESTNUT_PERSISTENCE = 6.0  # seconds
-# VBSM_HUD: the confidence ball's track along the right edge of the camera view (margin + diameter)
-CONFIDENCE_BALL_COLUMN = 10 + 2 * 16
 WHEEL_SIZE = 52
 WHEEL_WHITE = rl.Color(255, 255, 255, 255)
 WHEEL_GREEN = rl.Color(0, 255, 64, 255)
@@ -56,13 +53,6 @@ class HudRenderer(Widget):
     self.is_cruise_available: bool = True
     self.set_speed: float = SET_SPEED_NA
     self._set_speed_changed_time: float = 0
-    # VBSM_HUD: always-visible driving profile chip (tap target owned by the
-    # parent view); personality comes LIVE from selfdriveState, not a param
-    # poll, so wheel-button cycling and settings changes reflect instantly
-    self.profile_chip_rect = rl.Rectangle(0, 0, 0, 0)
-    self._profile_names = {v: k[:3].upper() for k, v in log.LongitudinalPersonality.schema.enumerants.items()}
-    self._personality: int = -1
-    self._profile_flash = FirstOrderFilter(0.0, 0.3, 1 / gui_app.target_fps)
     self.speed: float = 0.0
     self.v_ego_cluster_seen: bool = False
     self._engaged: bool = False
@@ -127,12 +117,6 @@ class HudRenderer(Widget):
     if engaged != self._engaged:
       self._chestnut_fade_time = rl.get_time() if engaged else 0
     self._engaged = engaged
-    # VBSM_HUD: live personality for the profile chip
-    pers = int(sm['selfdriveState'].personality.raw)
-    if pers != self._personality:
-      if self._personality >= 0:
-        self._profile_flash.x = 1.0
-      self._personality = pers
     self.set_speed = set_speed
     self.is_cruise_set = 0 < self.set_speed < SET_SPEED_NA
     self.is_cruise_available = self.set_speed != -1
@@ -155,8 +139,6 @@ class HudRenderer(Widget):
 
     if self.is_cruise_set:
       self._draw_set_speed(rect)
-
-    self._draw_profile_chip(rect)
 
     self._draw_model_source(rect)
 
@@ -245,38 +227,6 @@ class HudRenderer(Widget):
     for ox, oy in ((-2, 0), (2, 0), (0, -2), (0, 2), (-2, -2), (2, -2), (-2, 2), (2, 2)):
       rl.draw_text_ex(self._font_display, set_speed_text, rl.Vector2(tx + ox, ty + oy), size, 0, outline)
     rl.draw_text_ex(self._font_display, set_speed_text, rl.Vector2(tx, ty), size, 0, set_speed_color)
-
-  def _draw_profile_chip(self, rect: rl.Rectangle) -> None:
-    # VBSM_HUD: top-right of the camera view, left of the confidence ball's column
-    # alerts own the screen: the same yield the set-speed number uses
-    # (augmented_road_view clears can_draw_top_icons while an alert renders)
-    if self._personality < 0 or not self._can_draw_top_icons:
-      self.profile_chip_rect = rl.Rectangle(0, 0, 0, 0)  # a hidden chip is no tap target
-      return
-    # gap-distance bars, factory-cruise idiom: 1 blue bar = aggressive (tight),
-    # 2 = standard, 3 = relaxed (long). Enum is aggressive=0/standard=1/relaxed=2,
-    # so filled = personality + 1. Unfilled slots stay faint so the scale reads.
-    filled = self._personality + 1
-    # slimmed per user preference. The set-speed number owns top-left, the eGPU icon
-    # bottom-left, and since 2026-11-29 the confidence ball runs up and down the right
-    # edge (10 px margin + 32 px ball), so the chip sits left of that column
-    w, h = 78, 40
-    x = rect.x + rect.width - CONFIDENCE_BALL_COLUMN - 10 - w
-    y = rect.y + 14
-    self.profile_chip_rect = rl.Rectangle(x, y, w, h)
-    flash = self._profile_flash.update(0.0)
-    bg = rl.Color(255, 255, 255, int(255 * (0.14 + 0.45 * flash)))
-    rl.draw_rectangle_rounded(self.profile_chip_rect, 0.5, 8, bg)
-    bar_w, bar_h, gap = 14, 24, 7
-    bx = x + (w - 3 * bar_w - 2 * gap) / 2
-    by = y + (h - bar_h) / 2
-    for i in range(3):
-      r = rl.Rectangle(bx + i * (bar_w + gap), by, bar_w, bar_h)
-      if i < filled:
-        rl.draw_rectangle_rounded(r, 0.35, 6, rl.Color(0, 145, 255, 235))
-      else:
-        rl.draw_rectangle_rounded(r, 0.35, 6, rl.Color(255, 255, 255, 55))
-
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     """Draw the current vehicle speed and unit."""
