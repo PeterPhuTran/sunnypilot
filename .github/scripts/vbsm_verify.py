@@ -6,10 +6,16 @@ blobless clone is fine.
   PARAM   a Params key named as a literal in a managed .py must be in C's openpilot/common/params_keys.h. The device
           ships a prebuilt libparams: any other key raises UnknownKeyName (a crash). Keys that upstream's own copy of
           the same file already names are not blamed on the fork.
-  IMPORT  every absolute `from openpilot.X import name` in a managed .py, module level or inside a function, must
-          resolve in C: the module exists and defines `name` (or has it as a submodule). pyflakes cannot see this; a
-          lazy import inside a try/except fails silently at runtime (hold-to-restart after the device.py move), and a
-          module-level one is a crash loop (a hud_renderer constant that augmented_road_view still imports).
+  IMPORT  every absolute `from openpilot.X import name` or `from tinygrad.X import name` in a managed .py, module
+          level or inside a function, must resolve in C: the module exists and defines `name` (or has it as a
+          submodule). pyflakes cannot see this; a lazy import inside a try/except fails silently at runtime
+          (hold-to-restart after the device.py move; the eGPU recovery after tinygrad dropped
+          support.usb._host_block on 2026-11-29), and a module-level one is a crash loop (a hud_renderer constant that
+          augmented_road_view still imports).
+  KWARGS  a call in a managed .py to a function or class imported by name from openpilot.* or tinygrad.* passes only
+          keyword arguments that the callee (its def, or the class's __init__ in the same module) accepts, unless it
+          takes **kwargs. Upstream dropped PythonProcess(sigkill=) on 2026-11-29: the fork's sigkill=True would have
+          been a TypeError at manager start, which pyflakes and the import checks cannot see.
   ASSET   every gui_app.texture("...png") / IconWidget("...png") path in a managed UI file must exist under
           openpilot/selfdrive/assets (upstream deleted icons_mici/experimental_mode.png; loading a missing texture
           divides by zero in the UI's image loader).
@@ -113,8 +119,15 @@ def top_names(code):
   return None if star else out
 
 
+ROOTS = {"openpilot": "", "tinygrad": "tinygrad_repo/"}
+
+
+def checked(mod):
+  return (mod or "").split(".")[0] in ROOTS
+
+
 def module_file(mod):
-  base = mod.replace(".", "/")
+  base = ROOTS.get(mod.split(".")[0], "") + mod.replace(".", "/")
   for cand in (base + ".py", base + "/__init__.py"):
     if cand in TREE:
       return cand
@@ -149,10 +162,10 @@ for f in FILES:
   for n in ast.walk(tree):
     if isinstance(n, ast.Import):   # `import openpilot.x.y as z`: the module itself must exist
       for a in n.names:
-        if a.name.startswith("openpilot.") and module_file(a.name) is None:
+        if checked(a.name) and module_file(a.name) is None:
           err(f"{f}:{n.lineno}: imports {a.name}, which is not in the tree")
       continue
-    if not (isinstance(n, ast.ImportFrom) and n.level == 0 and (n.module or "").startswith("openpilot.")):
+    if not (isinstance(n, ast.ImportFrom) and n.level == 0 and checked(n.module)):
       continue
     mf = module_file(n.module)
     if mf is None:
@@ -162,13 +175,64 @@ for f in FILES:
     if names is None:
       continue
     for a in n.names:
-      sub = n.module.replace(".", "/") + "/" + a.name
+      sub = ROOTS[n.module.split(".")[0]] + n.module.replace(".", "/") + "/" + a.name
       if a.name not in names and sub + ".py" not in TREE and sub + "/__init__.py" not in TREE:
         err(f"{f}:{n.lineno}: {n.module} defines no '{a.name}'")
   if f.startswith("openpilot/selfdrive/ui/"):
     for p in sorted(set(TEXTURE.findall(code or ""))):
       if f"openpilot/selfdrive/assets/{p}" not in TREE:
         err(f"{f}: uses the missing asset {p}")
+
+# ---- KWARGS ----
+def callee_params(module, name, seen=0):
+  """(accepted keyword names, takes **kwargs) of a top-level def/class `name` in `module`; None = cannot tell."""
+  mf = module_file(module)
+  if not mf or seen > 4:
+    return None
+  try:
+    body = ast.parse(blob(mf) or "").body
+  except SyntaxError:
+    return None
+  for n in body:
+    if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name == name:
+      fn = n
+      break
+    if isinstance(n, ast.ClassDef) and n.name == name:
+      if n.decorator_list or any(ast.unparse(b).endswith("NamedTuple") for b in n.bases):
+        return None    # dataclass, NamedTuple, ...: generated __init__
+      fn = next((b for b in n.body if isinstance(b, ast.FunctionDef) and b.name == "__init__"), None)
+      if fn is None:   # inherits __init__: follow a base defined in the same module, else cannot tell
+        base = next((b.id for b in n.bases if isinstance(b, ast.Name)), None)
+        return callee_params(module, base, seen + 1) if base else None
+      break
+  else:
+    return None
+  a = fn.args
+  names = {x.arg for x in a.posonlyargs + a.args + a.kwonlyargs}
+  return names, a.kwarg is not None
+
+
+for f in FILES:
+  if not f.endswith(".py"):
+    continue
+  try:
+    tree = ast.parse(blob(f) or "")
+  except SyntaxError:
+    continue
+  imported = {}
+  for n in ast.walk(tree):
+    if isinstance(n, ast.ImportFrom) and n.level == 0 and checked(n.module):
+      for a in n.names:
+        imported[a.asname or a.name] = (n.module, a.name)
+  for n in ast.walk(tree):
+    if not (isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id in imported and n.keywords):
+      continue
+    sig = callee_params(*imported[n.func.id])
+    if sig is None or sig[1]:
+      continue
+    for k in n.keywords:
+      if k.arg is not None and k.arg not in sig[0]:
+        err(f"{f}:{n.lineno}: {n.func.id}() takes no keyword '{k.arg}' in {imported[n.func.id][0]} (TypeError at runtime)")
 
 # ---- INDEX ----
 mods = blob("MODS.md") or ""
