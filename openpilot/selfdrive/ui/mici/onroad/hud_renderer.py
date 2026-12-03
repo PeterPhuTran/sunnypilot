@@ -19,6 +19,8 @@ KM_TO_MILE = 0.621371
 CRUISE_DISABLED_CHAR = '–'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
+# VBSM_HUD: how long the chestnut status icon lingers after a state change, so the state is readable
+CHESTNUT_PERSISTENCE = 6.0  # seconds
 WHEEL_SIZE = 52
 WHEEL_WHITE = rl.Color(255, 255, 255, 255)
 WHEEL_GREEN = rl.Color(0, 255, 64, 255)
@@ -54,6 +56,7 @@ class HudRenderer(Widget):
     self.speed: float = 0.0
     self.v_ego_cluster_seen: bool = False
     self._engaged: bool = False
+    self._cruise_resumable: bool = False
     self._chestnut_fade_time: float = 0
 
     self._can_draw_top_icons = True
@@ -100,6 +103,7 @@ class HudRenderer(Widget):
     sm = ui_state.sm
     if not ui_state.received_since_started("carState"):
       self.is_cruise_set = False
+      self._cruise_resumable = False
       self.set_speed = SET_SPEED_NA
       self.speed = 0.0
       return
@@ -116,6 +120,11 @@ class HudRenderer(Widget):
     self.set_speed = set_speed
     self.is_cruise_set = 0 < self.set_speed < SET_SPEED_NA
     self.is_cruise_available = self.set_speed != -1
+    # VBSM_HUD: "resumable" = ACC main still on with a retained set speed.
+    # A brake-pedal disengage on Toyota keeps both, so RES brings that number
+    # back; a stalk cancel or main-off drops the retained speed and the
+    # cluster reports none.
+    self._cruise_resumable = bool(car_state.cruiseState.available) and self.is_cruise_set
 
     v_ego_cluster = car_state.vEgoCluster
     self.v_ego_cluster_seen = self.v_ego_cluster_seen or v_ego_cluster != 0.0
@@ -154,7 +163,8 @@ class HudRenderer(Widget):
     if icon is not self._chestnut_icon:
       self._chestnut_fade_time = rl.get_time()
       self._chestnut_icon = icon
-    visible = loading or rl.get_time() - self._chestnut_fade_time < SET_SPEED_PERSISTENCE
+    # VBSM_HUD: linger longer than the set-speed fade so the state is readable
+    visible = loading or rl.get_time() - self._chestnut_fade_time < CHESTNUT_PERSISTENCE
     alpha = self._chestnut_alpha_filter.update(visible)
     if alpha < 1e-2:
       return
@@ -185,45 +195,38 @@ class HudRenderer(Widget):
 
   def _draw_set_speed(self, rect: rl.Rectangle) -> None:
     """Draw the MAX speed indicator box."""
-    alpha = self._set_speed_alpha_filter.update(0 < rl.get_time() - self._set_speed_changed_time < SET_SPEED_PERSISTENCE and self._can_draw_top_icons)
-    alpha = self._set_speed_alpha = alpha * (1 - self._status.weight(UIStatus.DISENGAGED))
+    # VBSM_HUD: the set speed used to fade 2.5s after a change, leaving the
+    # driver blind to it for most of the drive; keep it up whenever engaged
+    # AND whenever cruise can be resumed (main on, set speed retained), so the
+    # driver sees what RES will bring back. Cancelled/unavailable cruise keeps
+    # the old change-triggered fade. Upstream's fade-out while disengaged is not
+    # applied: a resumable speed is shown disengaged on purpose.
+    alpha = self._set_speed_alpha = self._set_speed_alpha_filter.update(
+      self._can_draw_top_icons and (self._engaged or self._cruise_resumable or
+                                    0 < rl.get_time() - self._set_speed_changed_time < SET_SPEED_PERSISTENCE))
     if alpha < 1e-2:
       return
 
     x = rect.x
     y = rect.y
 
-    # draw drop shadow
-    circle_radius = 162 // 2
-    rl.draw_circle_gradient(rl.Vector2(x + circle_radius, y + circle_radius), circle_radius,
-                            rl.Color(0, 0, 0, int(255 / 2 * alpha)), rl.BLANK)
-
     set_speed_color = rl.Color(255, 255, 255, int(255 * 0.9 * alpha))
-    max_color = rl.Color(255, 255, 255, int(255 * 0.9 * alpha))
 
     set_speed = self.set_speed
     if self.is_cruise_set and not ui_state.is_metric:
       set_speed *= KM_TO_MILE
 
+    # VBSM_HUD: bare number, no MAX label, no shadow circle -- tucked into the
+    # top-left corner at half size; the black outline carries legibility on
+    # its own over bright road scenes
     set_speed_text = CRUISE_DISABLED_CHAR if not self.is_cruise_set else str(round(set_speed))
-    rl.draw_text_ex(
-      self._font_display,
-      set_speed_text,
-      rl.Vector2(x + 13 + 4, y + 3 - 8 - 3 + 4),
-      FONT_SIZES.set_speed,
-      0,
-      set_speed_color,
-    )
-
-    max_text = tr("MAX")
-    rl.draw_text_ex(
-      self._font_semi_bold,
-      max_text,
-      rl.Vector2(x + 25, y + FONT_SIZES.set_speed - 7 + 4),
-      FONT_SIZES.max_speed,
-      0,
-      max_color,
-    )
+    size = FONT_SIZES.set_speed / 2
+    tx = x + 10
+    ty = y + 8
+    outline = rl.Color(0, 0, 0, int(255 * 0.9 * alpha))
+    for ox, oy in ((-2, 0), (2, 0), (0, -2), (0, 2), (-2, -2), (2, -2), (-2, 2), (2, 2)):
+      rl.draw_text_ex(self._font_display, set_speed_text, rl.Vector2(tx + ox, ty + oy), size, 0, outline)
+    rl.draw_text_ex(self._font_display, set_speed_text, rl.Vector2(tx, ty), size, 0, set_speed_color)
 
   def _draw_current_speed(self, rect: rl.Rectangle) -> None:
     """Draw the current vehicle speed and unit."""
