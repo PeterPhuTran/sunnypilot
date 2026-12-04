@@ -598,13 +598,22 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   toggle (`cruise_helpers.py`) and the mode icons. The fork's `VBSM_EXP_TOGGLE` / `VBSM_LKAS_REPURPOSED` and the
   driving-mode badge are gone, and `mads.py` left the managed set. The LKAS button is stock MADS on/off. A
   distance-button press always cycles following distance.
-- `hud_renderer.py` set speed (2026-09-08): shown while engaged and whenever cruise is *resumable* — ACC main on with a retained set speed (`carState.cruiseState.available`) — hidden otherwise after the stock 2.5 s fade, so the driver sees what RES will bring back.
-- **Persistent set speed** (`hud_renderer.py`): the cruise set-speed no longer fades 2.5 s after a
-  change; it stays up whenever engaged (and while resumable, above). Since 2026-11-29 upstream fades the set speed
-  out while disengaged; the fork does not apply that fade, because a resumable speed is shown disengaged on purpose.
-  The 2026-10-19 cost (upstream's `LongIndicator` yielding to the always-up set speed) is gone: upstream moved the
-  indicator, the dmoji and the wheel into a black side panel on the left, where nothing overlaps them (they only yield
-  to top icons when the navigation panel takes that space).
+- **Set speed in the steering wheel's slot** (`hud_renderer.py`, 2026-12-04): the cruise set speed is drawn in the
+  black side panel on the left, where the steering wheel icon is. The slot shows the wheel while there is no set
+  speed and the number while there is one (a 0.1 s cross-fade). The number behaves as the wheel does: same center, it
+  turns with the steering angle, it is white and dimmed while disengaged, green while engaged (lateral-only
+  included) and orange on a critical alert. "There is a set speed" keeps the 2026-09-08 rule: the cluster reports
+  one and it is in use (engaged) or *resumable*, i.e. ACC main is on with a retained speed
+  (`carState.cruiseState.available`), so the driver sees what RES will bring back; otherwise the number leaves after
+  the stock 2.5 s. Offroad the slot always shows the wheel. Nothing is drawn at the top left of the camera view any
+  more: upstream's `_draw_set_speed` is back to upstream's code and stays hidden through its own switch
+  (`set_can_draw_top_icons` always stores False), so `drawing_top_icons()` is always False and the dmoji and the
+  following-distance bars never yield. Two digits are about 53 px wide (the wheel is 52); three digits shrink to 58 px.
+  How it is drawn: `raylib_nb` binds no rotated text, a texture cannot be read back, and drawing into a texture in the
+  middle of a frame drops the frame's drawing transform. So `RotatingDigits` draws the ten digits once, when the UI
+  starts, at twice the size into one texture (text drawn into a texture has hard edges; shown at half size it is
+  smooth), and a number is its digits' cells, each turned about the number's center with `rl.draw_texture_pro`. If
+  the texture cannot be made, the number is plain upright text and the failure is logged; the UI still starts.
 - **Gap-profile chip** (RETIRED 2026-12-02): upstream's side panel (`long_indicator.py`, since the 2026-11-29
   sync) shows the following distance live: one to three bars under the car icon, lit from selfdriveState. So the
   fork's top-right chip, its tap to cycle, and selfdrived's 1 Hz personality re-read are gone. A tap on the road
