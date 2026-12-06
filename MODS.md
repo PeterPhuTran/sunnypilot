@@ -289,6 +289,30 @@ conflict blocks) plus a rename. Substantive changes to the fork layer:
 - Guards added to the port's verify step (master): tinygrad imports and keyword arguments of upstream callables in
   managed files are checked like the openpilot imports already were.
 
+#### Slow-system evidence — `VBSM_SLOWWATCH` (2026-12-06)
+- **What happened**: on the 2026-12-06 morning drive (route `00000284`, commit `81921bf9`) every process on the big
+  cores (4 to 7) needed 15 to 35 % more CPU time for the same work, from 40 s after the start until minute 21, when
+  it recovered within one second. Model run time went 26.0 -> 30.5 ms, the UI 60 -> 40 fps, and core 4 (card,
+  selfdrived and controlsd share it, with about 14 % to spare while engaged) reached 100 %: selfdrived fell under
+  90 Hz and raised "TAKE CONTROL IMMEDIATELY / System Lagging" three times (minutes 17.4, 18.0, 20.0).
+- **Ruled out from the logs**: heat (a 2026-11-27 drive ran at the same 66 C with flat CPU cost), frequency limits
+  (`time_in_state` shows only 1689600 kHz, 0 `limits_sensor` and `tsens` interrupts, all devfreq governors on
+  performance), a busy process (no process or kernel thread gained CPU; the small cores were unaffected), the eGPU
+  (clock, power and temperature unchanged across the recovery), message volume (same counts and sizes), and the
+  set speed in the wheel's slot (five other drives with it are flat; the recovery came while it was still shown).
+  Eight other drives on the same OS, before and after, show nothing like it. The cause is not known.
+- **What `ui_watchdog.py` does about it**: a side thread measures once a minute, while onroad, how fast big core 6
+  really is: a fixed sum loop (slows only if the core itself is slower) and a fixed walk over 32 MB (also slows if
+  memory is slow), both in CPU time, about 40 ms a minute. It logs them with the minute's median model run time
+  (`slowwatch` event). When the model time is 6 % over the drive's best minute, or a probe 10 %, for two minutes, it
+  saves a snapshot under `/data/slowwatch/<UTC time>_slow/`: `/proc/interrupts`, `softirqs` and `stat` twice, 2 s
+  apart (their difference is the rate per core), threads by CPU (`top -H`), memory, CPU/devfreq/GPU frequencies,
+  cooling states, temperatures and the kernel log. It repeats every 5 minutes while slow, once on a "System
+  Lagging" alert, and once when the speed is back (`_recovered`), so the two states can be compared. The newest 12
+  snapshots are kept. It only reads; it changes nothing and cannot stop the watchdog (every error is caught and
+  logged). Replayed on the 12-06 drive it snapshots at minutes 11, 16 and 21 and on recovery at 22; on eight normal
+  drives, never.
+
 ## 4. eGPU (chestnut) integration — `VBSM_GPU_*`
 The enclosure runs from the 12 V accessory outlet, which shaped everything (measured ~0.45 Ω supply
 path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock current, over 41 drives, gives
@@ -807,7 +831,7 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
 |---|---|---|
 | `VBSM.md`, `CHESTNUT.md`, `MODS.md` | documentation | — |
 | `openpilot/sunnypilot/vision_bsm.py` | §1 (additive file) | — |
-| `openpilot/sunnypilot/ui_watchdog.py` | §3, §4 wedge backstop (additive file) | `VBSM_WATCHDOG`, `VBSM_RESTART`, `VBSM_GPU_WEDGE`, `VBSM_GPU_COLDWAIT`, `VBSM_GPU_COLDCACHE` |
+| `openpilot/sunnypilot/ui_watchdog.py` | §3, §4 wedge backstop (additive file) | `VBSM_WATCHDOG`, `VBSM_RESTART`, `VBSM_GPU_WEDGE`, `VBSM_GPU_COLDWAIT`, `VBSM_GPU_COLDCACHE`, `VBSM_SLOWWATCH` |
 | `openpilot/sunnypilot/chestnut_power.py` | §4 (additive file) | `VBSM_GPU_IDLE` |
 | `openpilot/system/manager/process.py` | §3 | `VBSM_RESTART`, `VBSM_EXIT` |
 | `openpilot/system/manager/process_config.py` | §1, §2b, §3 process entries, backup_manager SIGKILL on stop | `VBSM_EXIT`, `VBSM_PARKWATCH` |
