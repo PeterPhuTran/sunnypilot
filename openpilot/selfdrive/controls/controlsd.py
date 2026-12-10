@@ -255,8 +255,16 @@ class Controls(ControlsExt):
       rk.monitor_time()
 
 
+# VBSM_CORE_SPLIT: upstream runs card, selfdrived and controlsd on core 4. On 2026-12-06 that core reached 100 % and
+# selfdrived raised "System Lagging" three times. controlsd now runs on core 6 (isolcpus, shared with camerad and with
+# plannerd/radard at the lower CTRL_LOW priority), keeping its realtime priority so plannerd/radard cannot delay it.
+# Idea from StarPilot, which moves controlsd to core 6 on comma hardware (it also drops it to normal priority, but it
+# moves plannerd/radard off core 6 first; this fork keeps them there).
+CONTROLSD_CORE = 6
+
+
 def main():
-  config_realtime_process(4, Priority.CTRL_HIGH)
+  config_realtime_process(CONTROLSD_CORE, Priority.CTRL_HIGH)  # VBSM_CORE_SPLIT
   controls = Controls()
   controls.run()
 

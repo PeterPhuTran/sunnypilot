@@ -90,6 +90,7 @@ class DrivingLayoutMici(NavScroller):
     self._vision_bsm_chime_always = BigConfigControl("chime on every blind spot car", "chime_always")
     self._vision_bsm_view = BigConfigControl("blind spot window view on signal", "camera_view")
     self._reverse_view = BigConfigControl("driver camera in reverse", "reverse_view", default=True)  # VBSM_REVERSE_CAM
+    self._cabin_wb = BigConfigControl("true color in camera views", "cabin_white_balance", default=True)  # VBSM_CABIN_WB
 
     self._scroller.add_widgets([
       self._personality_toggle,
@@ -102,6 +103,7 @@ class DrivingLayoutMici(NavScroller):
       self._vision_bsm_chime_always,
       self._vision_bsm_view,
       self._reverse_view,
+      self._cabin_wb,
       enable_openpilot,
     ])
 
@@ -152,3 +154,4 @@ class DrivingLayoutMici(NavScroller):
     self._vision_bsm_chime_always.refresh()
     self._vision_bsm_view.refresh()
     self._reverse_view.refresh()
+    self._cabin_wb.refresh()

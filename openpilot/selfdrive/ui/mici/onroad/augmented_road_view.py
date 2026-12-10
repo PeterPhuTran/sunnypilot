@@ -58,6 +58,114 @@ class BookmarkState(IntEnum):
   DRAGGING = 1
   TRIGGERED = 2
 
+# VBSM_CABIN_WB: gray-world white balance for the cabin camera views (the camera has no IR-cut filter, so its picture
+# has a magenta cast). Idea and constants from StarPilot (openpilot/starpilot/ui/pip_render.py, MIT); done here as a
+# chroma shift on a copy of the frame, because rl.cpu.nv12 takes one tone curve for all three channels
+WB_SAMPLES = 16        # 16x16 grid of samples over the region on screen
+WB_INTERVAL = 0.25     # s between samples
+WB_SMOOTHING = 0.35    # weight of a new sample
+WB_MAX_SHIFT = 40      # chroma levels (of 255): a scene that really is one color is only partly neutralised
+WB_MIN_LUMA = 5        # darker than this, the average color says nothing
+WB_RESET_GAP_S = 1.0   # no cabin frame for this long: the light may have changed, start over
+
+
+def _shift_lut(shift: int) -> np.ndarray:
+  return np.clip(np.arange(256, dtype=np.int16) - shift, 0, 255).astype(np.uint8)
+
+
+class _BalancedFrame:
+  """VBSM_CABIN_WB: the received VisionBuf with `data` replaced by the balanced copy; everything else passes through."""
+
+  def __init__(self, buf, data):
+    self._buf = buf
+    self.data = data
+
+  def __getattr__(self, name):
+    if name == "_buf":
+      raise AttributeError(name)
+    return getattr(self._buf, name)
+
+
+class CabinWhiteBalance:
+  """VBSM_CABIN_WB: wraps the cabin stream's VisionIpcClient. recv() returns a frame whose UV plane is shifted so the
+  region on screen averages to neutral. The camera's shared buffer is never written (driver monitoring reads it):
+  the Y plane is copied and the UV plane is mapped through a lookup table into a buffer owned here. Anything else is
+  the wrapped client's. A failure turns it off for the rest of the UI run and logs once."""
+
+  def __init__(self, client, region, enabled):
+    self._client = client
+    self._region = region      # () -> (x0, y0, w, h) of the raw frame in 0..1, or None for the whole frame
+    self._enabled = enabled    # () -> bool
+    self._shift: np.ndarray | None = None
+    self._sampled_at = float('-inf')
+    self._last_frame_at = float('-inf')
+    self._out: np.ndarray | None = None
+    self._lut: np.ndarray | None = None
+    self._lut_key: tuple[int, int] | None = None
+    self._failed = False
+
+  def __getattr__(self, name):
+    if name == "_client":
+      raise AttributeError(name)
+    return getattr(self._client, name)
+
+  def recv(self, timeout_ms=0):
+    buf = self._client.recv(timeout_ms=timeout_ms)
+    if buf is None or self._failed or not self._enabled():
+      return buf
+    try:
+      return self._balance(buf)
+    except Exception:
+      self._failed = True
+      cloudlog.exception("VBSM_CABIN_WB: white balance failed, off until the UI restarts")
+      return buf
+
+  def _sample(self, raw, width, height, stride, uv_offset):
+    region = self._region() or (0.0, 0.0, 1.0, 1.0)
+    x0, y0, rw, rh = region
+    steps = (np.arange(WB_SAMPLES) + 0.5) / WB_SAMPLES
+    xs = np.clip(((x0 + steps * rw) * width).astype(np.int64) // 2, 0, width // 2 - 1)
+    ys = np.clip(((y0 + steps * rh) * height).astype(np.int64) // 2, 0, height // 2 - 1)
+    if raw[(ys[:, None] * 2) * stride + xs[None, :] * 2].mean() < WB_MIN_LUMA:
+      return
+    idx = uv_offset + ys[:, None] * stride + xs[None, :] * 2
+    target = np.clip(np.array([raw[idx].mean(), raw[idx + 1].mean()]) - 128.0, -WB_MAX_SHIFT, WB_MAX_SHIFT)
+    self._shift = target if self._shift is None else self._shift + WB_SMOOTHING * (target - self._shift)
+
+  def _balance(self, buf):
+    width, height, stride, uv_offset = int(buf.width), int(buf.height), int(buf.stride), int(buf.uv_offset)
+    raw = np.frombuffer(buf.data, dtype=np.uint8)
+    uv_len = stride * (height // 2)
+    if width <= 0 or height < 2 or stride < width or stride % 2 or uv_offset < stride * height or uv_offset % 2 or \
+       raw.size < uv_offset + uv_len:
+      return buf
+
+    now = time.monotonic()
+    if now - self._last_frame_at > WB_RESET_GAP_S:
+      self._shift = None
+      self._sampled_at = float('-inf')
+    self._last_frame_at = now
+    if now - self._sampled_at >= WB_INTERVAL:
+      self._sampled_at = now
+      self._sample(raw, width, height, stride, uv_offset)
+    if self._shift is None:
+      return buf
+    du, dv = (int(round(float(x))) for x in self._shift)
+    if du == 0 and dv == 0:
+      return buf
+
+    if self._lut_key != (du, dv):
+      # one lookup per U,V byte pair, read as a little-endian uint16 (V << 8 | U)
+      self._lut = ((_shift_lut(dv).astype(np.uint16)[:, None] << 8) | _shift_lut(du).astype(np.uint16)[None, :]).ravel()
+      self._lut_key = (du, dv)
+    if self._out is None or self._out.size != uv_offset + uv_len:
+      self._out = np.empty(uv_offset + uv_len, dtype=np.uint8)
+    out = self._out
+    np.copyto(out[:uv_offset], raw[:uv_offset])
+    np.take(self._lut, raw[uv_offset:uv_offset + uv_len].view(np.uint16), out=out[uv_offset:].view(np.uint16))
+    return _BalancedFrame(buf, out)
+
+
 WIDE_CAM_MAX_SPEED = 5.0  # m/s (11 mph)
 ROAD_CAM_MIN_SPEED = 10.0  # m/s (22 mph)
 
@@ -362,6 +470,9 @@ class AugmentedRoadView(CameraView):
   def __init__(self, bookmark_callback=None, stream_type: VisionStreamType = VisionStreamType.VISION_STREAM_NARROW_ROAD):
     super().__init__("camerad", stream_type)
     self._bookmark_callback = bookmark_callback
+    # VBSM_CABIN_WB: the cabin stream (window view, reverse view) is drawn white balanced
+    self._cabin_wb = True
+    self._clients[DRIVER_CAM] = CabinWhiteBalance(self._clients[DRIVER_CAM], self._cabin_wb_region, lambda: self._cabin_wb)
     self._set_placeholder_color(rl.BLACK)
 
     self.device_camera: DeviceCameraConfig | None = None
@@ -421,6 +532,7 @@ class AugmentedRoadView(CameraView):
       self._bsm_enabled = False
       self._bsm_zones = {}
       self._reverse_view = True
+      self._cabin_wb = True
       return
     if mtime == self._bsm_config_mtime:
       return
@@ -438,10 +550,16 @@ class AugmentedRoadView(CameraView):
       zones = config.get("zones", {}) if self._bsm_enabled else {}
       self._bsm_zones = zones if isinstance(zones, dict) else {}
       self._reverse_view = bool(config.get("reverse_view", True))
+      self._cabin_wb = bool(config.get("cabin_white_balance", True))  # VBSM_CABIN_WB
     except (OSError, ValueError):
       self._bsm_enabled = False
       self._bsm_zones = {}
       self._reverse_view = True
+      self._cabin_wb = True
+
+  def _cabin_wb_region(self) -> tuple[float, float, float, float] | None:
+    """VBSM_CABIN_WB: balance on what is on screen: the window zone in the window view, the whole frame otherwise."""
+    return self._bsm_zone if self._bsm_zone is not None and not self._reversing else None
 
   def _bsm_bounds(self, side: str) -> tuple[float, float, float, float] | None:
     """Bounding box of a side's calibrated polygons, as (x, y, w, h) in 0..1."""

@@ -825,7 +825,41 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   the real mici UI headless. The old `pending/hold-restart/test_hold_restart.py` fails on upstream's new bookmark
   (`_active_alpha`).
 
-## Managed files (22) and markers
+### 11. Ported from StarPilot (2026-12-09)
+Three ideas from StarPilot (github.com/StarPilotHQ/StarPilot, `testing` cb00583, MIT), rewritten for this fork.
+- **controlsd off core 4** (`VBSM_CORE_SPLIT`, `controls/controlsd.py`): upstream runs card, selfdrived and controlsd
+  on core 4. On 2026-12-06 (route `00000284`) that core reached 100 % while the big cores ran 15–35 % slow, and
+  selfdrived raised "System Lagging" three times (§3, `VBSM_SLOWWATCH`). controlsd now runs on core 6, still SCHED_FIFO
+  at `Priority.CTRL_HIGH`. Core 6 is in AGNOS's `isolcpus=6,7`, so only pinned work runs there: camerad (not
+  realtime: it relies on the isolation), plannerd and radard (`CTRL_LOW`, below controlsd), and the camera IRQs. On
+  12-06 core 6 was 14–33 % busy and controlsd used 17–27 %, so core 4 keeps card + selfdrived (62–75 %). StarPilot
+  also moves controlsd to core 6 on comma hardware, but at normal priority, after moving plannerd and radard to
+  core 5; here core 5 is the UI's (60–77 % busy), so they stay on core 6 and controlsd keeps realtime priority above
+  them. Cost: a controlsd cycle (~2 ms every 10 ms) can delay camerad's frame handling by that much. Check after the
+  first drives: core 4/6 load, selfdrived lag, camera frame drops.
+- **Toyota coast band and softer final stop** (`VBSM_TOYOTA_COAST`, opendbc `toyota/carcontroller.py` and
+  `controls/lib/longcontrol.py`): StarPilot's `prius_longitudinal.update_permit_braking` and
+  `limit_no_lead_cruise_sign_flip`, which it applies to every Toyota. Above 15 m/s, PERMIT_BRAKING is set only for
+  requests of -0.10 m/s² or harder with a lead (released at -0.06), -0.30 or harder with no lead, so small trims
+  coast instead of tapping the brakes; below 15 m/s upstream's rule (permit below 0.2, release above 0.3) is
+  unchanged. With no lead, below set speed by 0.35 m/s or more and the planner not asking to slow, a small negative
+  PCM command is held at 0. Hard braking and stopping are always permitted. A replay of three archived drives
+  (engaged above 15 m/s): brakes permitted 72–85 % of the time before, 18–38 % after; the permit bit flips up to twice
+  as often. And the stopping state ramps toward `stopAccel` at 0.3 m/s²/s instead of upstream's 1.0 on Toyota TSS2
+  with openpilot longitudinal (StarPilot's `stopping_decel_rate`; upstream no longer reads `stoppingDecelRate`).
+  Changes braking feel: judge on a drive.
+- **Cabin camera white balance** (`VBSM_CABIN_WB`, `mici/onroad/augmented_road_view.py`, `layouts/settings/driving.py`):
+  the cabin camera has no IR-cut filter, so the window view (§1) and the reverse view (§9) show a magenta cast. The
+  cabin stream's VisionIpcClient is wrapped: each received frame's UV plane is shifted so the region on screen (the
+  window zone, or the whole frame in reverse) averages to neutral, a gray-world balance (StarPilot's
+  `ui/pip_render.py` idea and constants: 16×16 samples every 0.25 s, smoothing 0.35). `rl.cpu.nv12` takes one tone
+  curve for all channels, so the balance is a chroma shift through a 64K-entry lookup into a copy owned by the UI:
+  the camera's shared buffer, which driver monitoring reads, is never written. About 1 ms per new cabin frame on the
+  Pi 5 (a few % of the UI's core while the cabin view is up, nothing otherwise). Shift capped at 40 levels, skipped in
+  the dark. Switch: "true color in camera views" in the driving settings (`cabin_white_balance` in
+  `/data/vision_bsm.json`, default on). A failure turns it off for the UI run and logs once.
+
+## Managed files (25) and markers
 
 | File | Mods | Markers |
 |---|---|---|
@@ -838,8 +872,8 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
 | `openpilot/selfdrive/car/card.py` | §1 | — |
 | `openpilot/selfdrive/selfdrived/selfdrived.py` | §1 chime, §4 big-model alerts + latch + settle gate + recovery ready | `VBSM_CHIME_HOLD`, `VBSM_CONFIG`, `VBSM_GPU_ALERTS`, `VBSM_SETTLE_GATE`, `VBSM_GPU_RECOVER`, `VBSM_HUD` |
 | `openpilot/sunnypilot/models/fetcher.py` | §6 offline fetch backoff | `VBSM_QUIET` |
-| `openpilot/selfdrive/ui/mici/layouts/settings/driving.py` | §1, §9 settings | `BigConfigControl`, `VBSM_REVERSE_CAM` |
-| `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | §1 preview, §9 reverse view, §10 hold to restart | `BSM_STATE_PATH`, `VBSM_HUD`, `VBSM_REVERSE_CAM`, `VBSM_HOLD_RESTART` |
+| `openpilot/selfdrive/ui/mici/layouts/settings/driving.py` | §1, §9, §11 settings | `BigConfigControl`, `VBSM_REVERSE_CAM`, `VBSM_CABIN_WB` |
+| `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | §1 preview, §9 reverse view, §10 hold to restart, §11 white balance | `BSM_STATE_PATH`, `VBSM_HUD`, `VBSM_REVERSE_CAM`, `VBSM_HOLD_RESTART`, `VBSM_CABIN_WB` |
 | `openpilot/selfdrive/ui/mici/onroad/hud_renderer.py` | §5 | `VBSM_HUD` |
 | `openpilot/selfdrive/ui/mici/layouts/home.py` | §5 parked voltage | `VBSM_HUD` |
 | `openpilot/system/athena/athenad.py` | §2; §6 oversized-log skip | `VBSM_PRIVACY`, `VBSM_QUIET` |
@@ -849,6 +883,9 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
 | `openpilot/sunnypilot/parkwatchd.py` | §2b (additive file) | — |
 | `openpilot/system/hardware/power_monitoring.py` | §2b parked energy budget | `VBSM_PARK` |
 | `openpilot/selfdrive/locationd/locationd.py` | §4 bounded lockout, buffered message validity | `VBSM_LOC_CAP`, `VBSM_LOC_VALID` |
+| `openpilot/selfdrive/controls/controlsd.py` | §11 core placement | `VBSM_CORE_SPLIT` |
+| `openpilot/selfdrive/controls/lib/longcontrol.py` | §11 Toyota stopping ramp | `VBSM_TOYOTA_COAST` |
+| `opendbc_repo/opendbc/car/toyota/carcontroller.py` | §11 Toyota coast band | `VBSM_TOYOTA_COAST` |
 
 Retired: `VBSM_VIPC_POOL` and `mici/onroad/cameraview.py` (§8, 2026-11-29, upstream's camera view pools its
 clients); the HUD's dimmed wheel and relocated dmoji (§5, 2026-11-29, upstream's side panel); the eGPU retry family (§4, 2026-10-19, upstream's retry adopted): `VBSM_GPU_KICK`, `VBSM_GPU_KICK_ARMED`,
