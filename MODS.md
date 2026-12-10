@@ -848,6 +848,17 @@ Three ideas from StarPilot (github.com/StarPilotHQ/StarPilot, `testing` cb00583,
   as often. And the stopping state ramps toward `stopAccel` at 0.3 m/s²/s instead of upstream's 1.0 on Toyota TSS2
   with openpilot longitudinal (StarPilot's `stopping_decel_rate`; upstream no longer reads `stoppingDecelRate`).
   Changes braking feel: judge on a drive.
+- **Cabin camera white balance** (`VBSM_CABIN_WB`, `mici/onroad/augmented_road_view.py`, `layouts/settings/driving.py`):
+  the cabin camera has no IR-cut filter, so the window view (§1) and the reverse view (§9) show a magenta cast. The
+  cabin stream's VisionIpcClient is wrapped: each received frame's UV plane is shifted so the region on screen (the
+  window zone, or the whole frame in reverse) averages to neutral, a gray-world balance (StarPilot's
+  `ui/pip_render.py` idea and constants: 16×16 samples every 0.25 s, smoothing 0.35). `rl.cpu.nv12` takes one tone
+  curve for all channels, so the balance is a chroma shift through a 64K-entry lookup into a copy owned by the UI:
+  the camera's shared buffer, which driver monitoring reads, is never written. About 1 ms per new cabin frame on the
+  Pi 5 (a few % of the UI's core while the cabin view is up, nothing otherwise). Shift capped at 40 levels, skipped in
+  the dark. Switch: "true color in camera views" in the driving settings (`cabin_white_balance` in
+  `/data/vision_bsm.json`, default on). A failure turns it off for the UI run and logs once.
+
 ## Managed files (25) and markers
 
 | File | Mods | Markers |
@@ -861,8 +872,8 @@ Three ideas from StarPilot (github.com/StarPilotHQ/StarPilot, `testing` cb00583,
 | `openpilot/selfdrive/car/card.py` | §1 | — |
 | `openpilot/selfdrive/selfdrived/selfdrived.py` | §1 chime, §4 big-model alerts + latch + settle gate + recovery ready | `VBSM_CHIME_HOLD`, `VBSM_CONFIG`, `VBSM_GPU_ALERTS`, `VBSM_SETTLE_GATE`, `VBSM_GPU_RECOVER`, `VBSM_HUD` |
 | `openpilot/sunnypilot/models/fetcher.py` | §6 offline fetch backoff | `VBSM_QUIET` |
-| `openpilot/selfdrive/ui/mici/layouts/settings/driving.py` | §1, §9 settings | `BigConfigControl`, `VBSM_REVERSE_CAM` |
-| `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | §1 preview, §9 reverse view, §10 hold to restart | `BSM_STATE_PATH`, `VBSM_HUD`, `VBSM_REVERSE_CAM`, `VBSM_HOLD_RESTART` |
+| `openpilot/selfdrive/ui/mici/layouts/settings/driving.py` | §1, §9, §11 settings | `BigConfigControl`, `VBSM_REVERSE_CAM`, `VBSM_CABIN_WB` |
+| `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | §1 preview, §9 reverse view, §10 hold to restart, §11 white balance | `BSM_STATE_PATH`, `VBSM_HUD`, `VBSM_REVERSE_CAM`, `VBSM_HOLD_RESTART`, `VBSM_CABIN_WB` |
 | `openpilot/selfdrive/ui/mici/onroad/hud_renderer.py` | §5 | `VBSM_HUD` |
 | `openpilot/selfdrive/ui/mici/layouts/home.py` | §5 parked voltage | `VBSM_HUD` |
 | `openpilot/system/athena/athenad.py` | §2; §6 oversized-log skip | `VBSM_PRIVACY`, `VBSM_QUIET` |
