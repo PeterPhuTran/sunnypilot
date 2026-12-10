@@ -825,7 +825,19 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   the real mici UI headless. The old `pending/hold-restart/test_hold_restart.py` fails on upstream's new bookmark
   (`_active_alpha`).
 
-## Managed files (22) and markers
+### 11. Ported from StarPilot (2026-12-09)
+Three ideas from StarPilot (github.com/StarPilotHQ/StarPilot, `testing` cb00583, MIT), rewritten for this fork.
+- **controlsd off core 4** (`VBSM_CORE_SPLIT`, `controls/controlsd.py`): upstream runs card, selfdrived and controlsd
+  on core 4. On 2026-12-06 (route `00000284`) that core reached 100 % while the big cores ran 15–35 % slow, and
+  selfdrived raised "System Lagging" three times (§3, `VBSM_SLOWWATCH`). controlsd now runs on core 6, still SCHED_FIFO
+  at `Priority.CTRL_HIGH`. Core 6 is in AGNOS's `isolcpus=6,7`, so only pinned work runs there: camerad (not
+  realtime: it relies on the isolation), plannerd and radard (`CTRL_LOW`, below controlsd), and the camera IRQs. On
+  12-06 core 6 was 14–33 % busy and controlsd used 17–27 %, so core 4 keeps card + selfdrived (62–75 %). StarPilot
+  also moves controlsd to core 6 on comma hardware, but at normal priority, after moving plannerd and radard to
+  core 5; here core 5 is the UI's (60–77 % busy), so they stay on core 6 and controlsd keeps realtime priority above
+  them. Cost: a controlsd cycle (~2 ms every 10 ms) can delay camerad's frame handling by that much. Check after the
+  first drives: core 4/6 load, selfdrived lag, camera frame drops.
+## Managed files (23) and markers
 
 | File | Mods | Markers |
 |---|---|---|
@@ -849,6 +861,7 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
 | `openpilot/sunnypilot/parkwatchd.py` | §2b (additive file) | — |
 | `openpilot/system/hardware/power_monitoring.py` | §2b parked energy budget | `VBSM_PARK` |
 | `openpilot/selfdrive/locationd/locationd.py` | §4 bounded lockout, buffered message validity | `VBSM_LOC_CAP`, `VBSM_LOC_VALID` |
+| `openpilot/selfdrive/controls/controlsd.py` | §11 core placement | `VBSM_CORE_SPLIT` |
 
 Retired: `VBSM_VIPC_POOL` and `mici/onroad/cameraview.py` (§8, 2026-11-29, upstream's camera view pools its
 clients); the HUD's dimmed wheel and relocated dmoji (§5, 2026-11-29, upstream's side panel); the eGPU retry family (§4, 2026-10-19, upstream's retry adopted): `VBSM_GPU_KICK`, `VBSM_GPU_KICK_ARMED`,
