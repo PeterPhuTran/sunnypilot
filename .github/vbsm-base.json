@@ -23,6 +23,8 @@
     "openpilot/sunnypilot/parkwatchd.py",
     "openpilot/system/hardware/power_monitoring.py",
     "openpilot/selfdrive/locationd/locationd.py",
-    "openpilot/selfdrive/controls/controlsd.py"
+    "openpilot/selfdrive/controls/controlsd.py",
+    "openpilot/selfdrive/controls/lib/longcontrol.py",
+    "opendbc_repo/opendbc/car/toyota/carcontroller.py"
   ]
 }

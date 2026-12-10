@@ -837,7 +837,18 @@ Three ideas from StarPilot (github.com/StarPilotHQ/StarPilot, `testing` cb00583,
   core 5; here core 5 is the UI's (60–77 % busy), so they stay on core 6 and controlsd keeps realtime priority above
   them. Cost: a controlsd cycle (~2 ms every 10 ms) can delay camerad's frame handling by that much. Check after the
   first drives: core 4/6 load, selfdrived lag, camera frame drops.
-## Managed files (23) and markers
+- **Toyota coast band and softer final stop** (`VBSM_TOYOTA_COAST`, opendbc `toyota/carcontroller.py` and
+  `controls/lib/longcontrol.py`): StarPilot's `prius_longitudinal.update_permit_braking` and
+  `limit_no_lead_cruise_sign_flip`, which it applies to every Toyota. Above 15 m/s, PERMIT_BRAKING is set only for
+  requests of -0.10 m/s² or harder with a lead (released at -0.06), -0.30 or harder with no lead, so small trims
+  coast instead of tapping the brakes; below 15 m/s upstream's rule (permit below 0.2, release above 0.3) is
+  unchanged. With no lead, below set speed by 0.35 m/s or more and the planner not asking to slow, a small negative
+  PCM command is held at 0. Hard braking and stopping are always permitted. A replay of three archived drives
+  (engaged above 15 m/s): brakes permitted 72–85 % of the time before, 18–38 % after; the permit bit flips up to twice
+  as often. And the stopping state ramps toward `stopAccel` at 0.3 m/s²/s instead of upstream's 1.0 on Toyota TSS2
+  with openpilot longitudinal (StarPilot's `stopping_decel_rate`; upstream no longer reads `stoppingDecelRate`).
+  Changes braking feel: judge on a drive.
+## Managed files (25) and markers
 
 | File | Mods | Markers |
 |---|---|---|
@@ -862,6 +873,8 @@ Three ideas from StarPilot (github.com/StarPilotHQ/StarPilot, `testing` cb00583,
 | `openpilot/system/hardware/power_monitoring.py` | §2b parked energy budget | `VBSM_PARK` |
 | `openpilot/selfdrive/locationd/locationd.py` | §4 bounded lockout, buffered message validity | `VBSM_LOC_CAP`, `VBSM_LOC_VALID` |
 | `openpilot/selfdrive/controls/controlsd.py` | §11 core placement | `VBSM_CORE_SPLIT` |
+| `openpilot/selfdrive/controls/lib/longcontrol.py` | §11 Toyota stopping ramp | `VBSM_TOYOTA_COAST` |
+| `opendbc_repo/opendbc/car/toyota/carcontroller.py` | §11 Toyota coast band | `VBSM_TOYOTA_COAST` |
 
 Retired: `VBSM_VIPC_POOL` and `mici/onroad/cameraview.py` (§8, 2026-11-29, upstream's camera view pools its
 clients); the HUD's dimmed wheel and relocated dmoji (§5, 2026-11-29, upstream's side panel); the eGPU retry family (§4, 2026-10-19, upstream's retry adopted): `VBSM_GPU_KICK`, `VBSM_GPU_KICK_ARMED`,
