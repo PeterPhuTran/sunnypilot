@@ -289,6 +289,27 @@ conflict blocks) plus a rename. Substantive changes to the fork layer:
 - Guards added to the port's verify step (master): tinygrad imports and keyword arguments of upstream callables in
   managed files are checked like the openpilot imports already were.
 
+#### Port note — 2026-12-10 onto sunnypilot `5bdbed61` (AGNOS 20.8-sunnypilot.1)
+Upstream changed six managed files and the daily port stopped on 2026-12-08 and 12-10 with two conflicts. Changes to
+the fork layer:
+- AGNOS 20.6 -> `20.8-sunnypilot.1`: the first OS that sunnypilot builds itself (images on its Hugging Face, not
+  comma's server). The update is the same two-reboot swap as 12-01. The version is no longer all digits, so the Pi
+  canary now reads OS versions as strings (it took only digits and the first 16 characters, which would have missed
+  this as an OS update).
+- `selfdrived.py`: upstream moved the `ChestnutLoading` / `ChestnutActive` reads out of the 100 Hz loop into the 10 Hz
+  params thread. Conflict with the fork's paired read (§4 `VBSM_GPU_ALERTS`); the fork takes upstream's attributes
+  and publishes the pair together.
+- `augmented_road_view.py`: upstream ignores a left drag under 7 px (a thumb roll is no bookmark swipe) and starts no
+  swipe while the camera page slides. Conflict with the hold-to-restart guard on the same line; both kept (§10).
+  Upstream also added an alert-source hook to the mici alert renderer, so the reverse-alert filter (§9) moved to it.
+- `hud_renderer.py` (clean merge): upstream now shows the driving personality's name for 2.5 s in the top-left set
+  speed spot when it changes, with blurred text shadows. The fork keeps that spot hidden (§5: the set speed lives in
+  the wheel's slot), so the name does not show; the side panel's bars still change.
+- Clean merges: `process.py` (`process_group=0`), `athenad.py` (a lint comment), `home.py` (network icon height).
+- Not managed, noted: upstream's cruise acceleration now follows the desired-speed filter and force-decelerates at
+  -1.2 m/s² for an unresponsive driver; the radar fallback in the longitudinal MPC is reshaped. The Toyota coast mod
+  (§11) sits below these in the carcontroller and longcontrol and did not need changes.
+
 #### Slow-system evidence — `VBSM_SLOWWATCH` (2026-12-06)
 - **What happened**: on the 2026-12-06 morning drive (route `00000284`, commit `81921bf9`) every process on the big
   cores (4 to 7) needed 15 to 35 % more CPU time for the same work, from 40 s after the start until minute 21, when
@@ -472,7 +493,11 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   True announces Ready (upstream would announce "Big Model Ready" on every first-failure edge). Latch: upstream now
   re-arms the 5 s settling window on every bigModelFailed, so a failure already raised stays raised
   (`self.big_model_failed or not big_model_settling`); without it the mask cleared the failure and re-raised it every
-  5 s while a frozen or not-yet-respawned modeld left `ChestnutActive` True.
+  5 s while a frozen or not-yet-respawned modeld left `ChestnutActive` True. Since 2026-12-10 upstream reads both
+  params in selfdrived's 10 Hz params thread (a file read can block the 100 Hz loop for 100+ ms); the fork reads the
+  pair first and then publishes it together, so the 100 Hz loop never sees a new `ChestnutLoading` with an old
+  `ChestnutActive` (that would drop "Big Model Ready"). modeld writes `ChestnutActive` before it clears
+  `ChestnutLoading`, so reading Loading first keeps the pair consistent.
 - **Load masks only while disengaged** (`VBSM_SETTLE_GATE`, `selfdrived.py`, 2026-09-28): upstream's
   `big_model_settling` (a load, and the 5 s after it) masks commIssue, posenetInvalid,
   locationdTemporaryError and paramsdTemporaryError, and the fork added "active but no modelV2" to it. It
@@ -776,10 +801,11 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   (engagement stays blocked), the `reverseGear/noEntry` alert shown on an engage attempt is untouched, and every other
   alert draws as before. The alert also kept the screen awake (sunnypilot's onroad brightness timer resets while an
   alert shows), so the view resets that timer itself while in reverse. With `reverse_view` off the alert behaves as
-  stock. Since 2026-11-29 the mici renderer gets its alert from a module-level `get_alert()` it imports and calls by
-  name in `will_render()` and `_render()` (the old `get_alert` method is gone, so the fork's override would silently
-  never run): `ReverseAlertRenderer` runs both with that name pointed at its filter for the call only, and the
-  port's verify step checks the two calls are still there. Test: `pending/reverse-alert/test_reverse_alert.py`; `pending/reverse-alert-2s/test_reverse_alert_2s.py` runs
+  stock. Since 2026-12-10 the mici renderer reads every alert through `self._alert_source` in `will_render()` and
+  `_render()` (upstream's hook for the cabin camera preview), and `ReverseAlertRenderer` sets that source to its
+  filter after `super().__init__()` (passing it in would skip the offroad callback the road view needs). From
+  2026-11-29 to 12-10 it swapped the module-level `get_alert` name for the duration of each call. The port's verify
+  step checks that both reads still go through `_alert_source` and that the road view still sets it. Test: `pending/reverse-alert/test_reverse_alert.py`; `pending/reverse-alert-2s/test_reverse_alert_2s.py` runs
   the same cases with the timeout read from the file.
 - **Trust rule**: as for the window view, the gear only counts while `carState` is alive and valid,
   so a frozen `carState` cannot hold the cabin view on screen.

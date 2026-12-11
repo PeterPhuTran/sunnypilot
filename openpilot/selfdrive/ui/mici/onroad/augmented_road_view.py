@@ -6,7 +6,6 @@ from openpilot.cereal.visionipc import VisionStreamType
 from openpilot.selfdrive.ui.ui_state import ui_state, UIStatus
 from openpilot.selfdrive.ui.mici.onroad import SIDE_PANEL_WIDTH
 from openpilot.selfdrive.ui.mici.onroad.alert_renderer import Alert, AlertRenderer
-import openpilot.selfdrive.ui.mici.onroad.alert_renderer as mici_alert_renderer  # VBSM_REVERSE_CAM
 from openpilot.selfdrive.ui.onroad.alert_renderer import get_alert as upstream_get_alert  # VBSM_REVERSE_CAM
 from openpilot.selfdrive.ui.mici.onroad.driver_state import DriverStateRenderer
 from openpilot.selfdrive.ui.mici.onroad.status import StatusFade
@@ -24,7 +23,6 @@ from openpilot.common.swaglog import cloudlog
 import json
 import os
 import time
-from contextlib import contextmanager
 from openpilot.common.transformations.camera import DEVICE_CAMERAS, DeviceCameraConfig, view_frame_from_device_frame
 from openpilot.common.transformations.orientation import rot_from_euler
 from enum import IntEnum
@@ -342,7 +340,7 @@ class BookmarkIcon(Widget):
       # Store relative position within widget
       self._swipe_start_x = mouse_event.pos.x
       self._swipe_current_x = mouse_event.pos.x
-      self._is_swiping = True
+      self._is_swiping = abs(self._rect.x) < 1  # not while the camera page is sliding
       self._is_swiping_left = False
       self._swipe_expired = False
       self._press_time = rl.get_time()   # VBSM_HOLD_RESTART: every touch decides afresh
@@ -357,7 +355,8 @@ class BookmarkIcon(Widget):
       self._hold_moved_px = max(self._hold_moved_px, abs(mouse_event.pos.x - self._swipe_start_x),
                                 abs(mouse_event.pos.y - self._hold_start_y))   # VBSM_HOLD_RESTART
       swipe_offset = self._swipe_start_x - self._swipe_current_x
-      self._is_swiping_left = swipe_offset > 0 and not self._hold_locked  # VBSM_HOLD_RESTART: a locked hold is no bookmark swipe
+      # a thumb roll isn't a bookmark swipe; VBSM_HOLD_RESTART: nor is a locked hold
+      self._is_swiping_left = swipe_offset > 6 and not self._hold_locked
       if self._is_swiping_left:
         self._interacting = True
         if self._state == BookmarkState.HIDDEN and not self._swipe_expired:
@@ -428,14 +427,16 @@ class ReverseAlertRenderer(AlertRenderer):
   drawing changes: selfdrived still raises reverseGear, so engagement stays blocked, and its no-entry alert (a
   different alert type) still shows. None keeps the stock behaviour.
 
-  Since 2026-11-29 the alert comes from a module-level get_alert() that the mici renderer imports and calls by
-  name in will_render() and _render(), so both run with that name pointed at the filter below for the call only
-  (the UI is one thread). The port's verify step checks that those two calls are still there."""
+  Since 2026-12-10 the mici renderer reads every alert through `self._alert_source` in will_render() and _render()
+  (upstream's hook for the cabin camera preview), so the filter below replaces that source. It is set after
+  super().__init__() instead of passed in, because a renderer given a source skips the offroad callback that the road
+  view's renderer needs. The port's verify step checks that both reads still go through `_alert_source`."""
 
   def __init__(self):
     super().__init__()
     self.reverse_alert_s: float | None = None
     self._reverse_alert_since: float | None = None
+    self._alert_source = lambda: self._filtered_alert(ui_state.sm)
 
   def _filtered_alert(self, sm) -> Alert | None:
     alert = upstream_get_alert(sm)
@@ -448,22 +449,6 @@ class ReverseAlertRenderer(AlertRenderer):
     if self.reverse_alert_s is None or now - self._reverse_alert_since < self.reverse_alert_s:
       return alert
     return None  # _render() keeps the last shown alert while it fades out, then drops it
-
-  @contextmanager
-  def _reverse_filter(self):
-    mici_alert_renderer.get_alert = self._filtered_alert
-    try:
-      yield
-    finally:
-      mici_alert_renderer.get_alert = upstream_get_alert
-
-  def will_render(self) -> tuple[Alert | None, bool]:
-    with self._reverse_filter():
-      return super().will_render()
-
-  def _render(self, rect: rl.Rectangle):
-    with self._reverse_filter():
-      return super()._render(rect)
 
 
 class AugmentedRoadView(CameraView):
@@ -708,9 +693,8 @@ class AugmentedRoadView(CameraView):
     self._alert_renderer.render(self._content_rect)
     self._hud_renderer.render(self._content_rect)
 
-    if not show_navigation:
-      self._confidence_ball.set_hidden(alert_to_render is not None and not not_animating_out)
-      self._confidence_ball.render(self._content_rect)
+    self._confidence_ball.set_hidden(show_navigation or (alert_to_render is not None and not not_animating_out))
+    self._confidence_ball.render(self._content_rect)
 
     # Draw fake rounded border
     rl.draw_rectangle_rounded_lines_ex(self._content_rect, 0.2 * 1.02, 10, 50, rl.BLACK)
