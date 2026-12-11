@@ -222,13 +222,16 @@ jobs:
           check VBSM_REVERSE_CAM "$A"
           check VBSM_REVERSE_CAM openpilot/selfdrive/ui/mici/layouts/settings/driving.py
           check ReverseAlertRenderer "$A"
-          # the reverse-alert filter swaps the mici renderer's module-level get_alert for the duration of its
-          # will_render()/_render() calls (2026-11-29): both calls must still go through that name, or the 2 s
-          # limit silently stops working and the Reverse alert covers the cabin view again (MODS.md s9)
-          count 'get_alert(ui_state.sm)' openpilot/selfdrive/ui/mici/onroad/alert_renderer.py 2
+          # the reverse-alert filter replaces the mici renderer's alert source (2026-12-10: upstream reads every
+          # alert through self._alert_source in will_render() and _render()): both reads must still go through it,
+          # the default source must still be upstream's get_alert, and the road view must still set the filter,
+          # or the 2 s limit silently stops working and the Reverse alert covers the cabin view again (MODS.md s9)
+          count 'self._alert_source()' openpilot/selfdrive/ui/mici/onroad/alert_renderer.py 2
+          count 'self._alert_source = alert_source or (lambda: get_alert(ui_state.sm))' \
+                openpilot/selfdrive/ui/mici/onroad/alert_renderer.py 1
           check '^from openpilot.selfdrive.ui.onroad.alert_renderer import Alert, get_alert$' \
                 openpilot/selfdrive/ui/mici/onroad/alert_renderer.py
-          check 'mici_alert_renderer.get_alert = self._filtered_alert' "$A"
+          count 'self._alert_source = lambda: self._filtered_alert(ui_state.sm)' "$A" 1
           # VBSM_EXIT: upstream removed sigkill= (2026-11-29); the fork's attribute must still be read in stop()
           check 'sig = signal.SIGKILL if self.sigkill else signal.SIGINT  # VBSM_EXIT' openpilot/system/manager/process.py
           check '_sigkill_on_stop(PythonProcess("backup_manager"' openpilot/system/manager/process_config.py
