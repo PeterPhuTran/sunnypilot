@@ -28,6 +28,48 @@ ACCEL_PID_UNWIND = 0.03 * DT_CTRL * 3  # m/s^2 / frame
 
 MAX_PITCH_COMPENSATION = 1.5  # m/s^2
 
+# VBSM_TOYOTA_COAST: from StarPilot (opendbc toyota/prius_longitudinal.py, MIT, which applies it to every Toyota).
+# At cruising speed small negative accel trims coast instead of tapping the friction brakes.
+COAST_BRAKE_MIN_SPEED = 15.  # m/s, ~34 mph
+COAST_BRAKE_ENABLE_ACCEL = -.10  # with a lead: permit braking at or below this request
+COAST_BRAKE_DISABLE_ACCEL = -.06  # with a lead: stop permitting at or above this (hysteresis band in between)
+NO_LEAD_COAST_BRAKE_ACCEL = -.30  # no lead: only requests at or below this may use the brakes
+NO_LEAD_SIGN_FLIP_MIN_SET_SPEED_ERROR = .35  # m/s below set speed
+
+
+def update_permit_braking(current: bool, net_acceleration_request_min: float, stopping: bool,
+                          long_active: bool, v_ego: float, lead_visible: bool) -> bool:
+  """VBSM_TOYOTA_COAST: PERMIT_BRAKING. Below COAST_BRAKE_MIN_SPEED this is upstream's rule (permit below 0.2 m/s^2,
+  release above 0.3)."""
+  if stopping or not long_active:
+    return True
+  if v_ego >= COAST_BRAKE_MIN_SPEED:
+    if not lead_visible:
+      return net_acceleration_request_min <= NO_LEAD_COAST_BRAKE_ACCEL
+    if net_acceleration_request_min <= COAST_BRAKE_ENABLE_ACCEL:
+      return True
+    if net_acceleration_request_min >= COAST_BRAKE_DISABLE_ACCEL:
+      return False
+    return current
+  if net_acceleration_request_min < 0.2:
+    return True
+  if net_acceleration_request_min > 0.3:
+    return False
+  return current
+
+
+def limit_no_lead_cruise_sign_flip(pcm_accel_cmd: float, target_accel: float, stopping: bool, v_ego: float,
+                                   set_speed: float, lead_visible: bool) -> float:
+  """VBSM_TOYOTA_COAST: no lead, cruising below set speed and the planner not asking to slow: a small negative PCM
+  command (the PID unwinding) is held at 0 instead of flipping the sign."""
+  if stopping or lead_visible or pcm_accel_cmd >= 0.0 or v_ego < COAST_BRAKE_MIN_SPEED:
+    return pcm_accel_cmd
+  if target_accel < -0.02 or set_speed <= 0.0:
+    return pcm_accel_cmd
+  if float(set_speed) - float(v_ego) >= NO_LEAD_SIGN_FLIP_MIN_SET_SPEED_ERROR:
+    return max(pcm_accel_cmd, 0.0)
+  return pcm_accel_cmd
+
 # LKA limits
 # EPS faults if you apply torque while the steering rate is above 100 deg/s for too long
 MAX_STEER_RATE = 100  # deg/s
@@ -263,12 +305,13 @@ class CarController(CarControllerBase, GasInterceptorCarController):
         # Along with rate limiting positive jerk above, this greatly improves gas response time
         # Consider the net acceleration request that the PCM should be applying (pitch included)
         net_acceleration_request_min = min(actuators.accel + accel_due_to_pitch, net_acceleration_request)
-        if net_acceleration_request_min < 0.2 or stopping or not CC.longActive:
-          self.permit_braking = True
-        elif net_acceleration_request_min > 0.3:
-          self.permit_braking = False
+        # VBSM_TOYOTA_COAST: above 15 m/s a coast band (see update_permit_braking); upstream's rule below
+        self.permit_braking = update_permit_braking(self.permit_braking, net_acceleration_request_min, stopping,
+                                                    CC.longActive, CS.out.vEgo, lead)
 
         pcm_accel_cmd = pcm_accel_cmd if self.CP.carFingerprint in TSS2_CAR else actuators.accel
+        pcm_accel_cmd = limit_no_lead_cruise_sign_flip(pcm_accel_cmd, actuators.accel, stopping, CS.out.vEgo,  # VBSM_TOYOTA_COAST
+                                                       CS.out.cruiseState.speed, hud_control.leadVisible)
         pcm_accel_cmd = float(np.clip(pcm_accel_cmd, self.params.ACCEL_MIN, self.params.ACCEL_MAX))
 
         main_accel_cmd = 0. if self.CP.flags & ToyotaFlags.SECOC.value else pcm_accel_cmd

@@ -4,10 +4,20 @@ from openpilot.common.realtime import DT_CTRL
 from openpilot.selfdrive.controls.lib.drive_helpers import CONTROL_N
 from openpilot.common.pid import PIDController
 from openpilot.selfdrive.modeld.constants import ModelConstants
+from opendbc.car.toyota.values import ToyotaFlags  # VBSM_TOYOTA_COAST
 
 CONTROL_N_T_IDX = ModelConstants.T_IDXS[:CONTROL_N]
 
 LongCtrlState = car.CarControl.Actuators.LongControlState
+
+
+def stopping_decel_rate(CP) -> float:
+  """VBSM_TOYOTA_COAST: how fast the stopping state ramps toward stopAccel, m/s^2/s. Toyota TSS2 with openpilot
+  longitudinal uses 0.3 (StarPilot's opendbc toyota/values.py stopping_decel_rate) for a softer end to a stop;
+  everything else keeps upstream's 1.0."""
+  if CP.brand == "toyota" and CP.openpilotLongitudinalControl and CP.flags & ToyotaFlags.TSS2:
+    return 0.3
+  return 1.0
 
 
 def long_control_state_trans(CP_SP, active, long_control_state,
@@ -47,6 +57,7 @@ class LongControl:
     self.pid = PIDController(0.0, (CP.longitudinalTuning.kiBP, CP.longitudinalTuning.kiV),
                              rate=1 / DT_CTRL)
     self.last_output_accel = 0.0
+    self.stopping_decel_rate = stopping_decel_rate(CP)  # VBSM_TOYOTA_COAST
 
   def reset(self):
     self.pid.reset()
@@ -68,7 +79,7 @@ class LongControl:
       if output_accel > self.CP.stopAccel:
         output_accel = min(output_accel, 0.0)
         # TODO: can we just go straight to stopAccel?
-        output_accel -= 1.0 * DT_CTRL  # m/s^2/s while trying to stop
+        output_accel -= self.stopping_decel_rate * DT_CTRL  # m/s^2/s while trying to stop (VBSM_TOYOTA_COAST)
       self.reset()
 
     else:  # LongCtrlState.pid
