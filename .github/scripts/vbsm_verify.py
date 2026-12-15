@@ -27,7 +27,9 @@ blobless clone is fine.
   SEAMS   upstream lines outside the managed set that the fork's GPU logic depends on (the session gate, the retry
           scopes, the wedge watchdog's process match, the power cap). A change there stops the port for a review.
   RETRY   OnroadCycleRequested is set (any put form, any managed .py) only by upstream's line in modeld and by
-          ui_watchdog's wedge path: upstream's retry stays the only onroad cycle (MODS.md s4).
+          ui_watchdog's wedge path: upstream's retry stays the only onroad cycle (MODS.md s4). Any other managed file
+          may hold only the writes upstream's own copy of it has (a file carried for upstream's edits, MODS.md s12:
+          the stock runner's retry, the reset-calibration button), never one the fork added.
   SUBS    hardwared and ui_watchdog read only SubMaster services they subscribe (the fork added selfdriveStateSP and
           modelV2 there): a lost subscription is a KeyError at the first cycle request or watchdog tick.
 
@@ -310,19 +312,28 @@ if not (pn and wd and pn.group(1) == wd.group(1)):
 
 # ---- RETRY: upstream's onroad cycle keeps exactly its two sanctioned requesters (any put form, any managed file) ----
 CYCLE_WRITERS = {MODELD: 1, WATCHDOG: 1}
+
+
+def cycle_writes(code):
+  try:
+    t = ast.parse(code or "")
+  except SyntaxError:
+    return 0
+  return sum(1 for n in ast.walk(t)
+             if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr.startswith("put") and n.args
+             and isinstance(n.args[0], ast.Constant) and n.args[0].value == "OnroadCycleRequested"
+             and not (len(n.args) > 1 and isinstance(n.args[1], ast.Constant) and not n.args[1].value))
+
+
 writes = {}
 for f in FILES:
   if not f.endswith(".py"):
     continue
-  try:
-    t = ast.parse(blob(f) or "")
-  except SyntaxError:
-    continue
-  for n in ast.walk(t):
-    if (isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr.startswith("put") and n.args
-        and isinstance(n.args[0], ast.Constant) and n.args[0].value == "OnroadCycleRequested"
-        and not (len(n.args) > 1 and isinstance(n.args[1], ast.Constant) and not n.args[1].value)):
-      writes[f] = writes.get(f, 0) + 1
+  n = cycle_writes(blob(f))
+  if f not in CYCLE_WRITERS:
+    n -= min(n, cycle_writes(blob(f, NEWBASE)))  # upstream's own writes in a file carried for its edits (MODS.md s12)
+  if n:
+    writes[f] = n
 if writes != CYCLE_WRITERS:
   err(f"OnroadCycleRequested is set by {writes}, expected {CYCLE_WRITERS}: upstream's retry must stay the only cycle "
       "(MODS.md s4)")
