@@ -340,7 +340,7 @@ class BookmarkIcon(Widget):
       # Store relative position within widget
       self._swipe_start_x = mouse_event.pos.x
       self._swipe_current_x = mouse_event.pos.x
-      self._is_swiping = abs(self._rect.x) < 1  # not while the camera page is sliding
+      self._is_swiping = True
       self._is_swiping_left = False
       self._swipe_expired = False
       self._press_time = rl.get_time()   # VBSM_HOLD_RESTART: every touch decides afresh
@@ -354,9 +354,10 @@ class BookmarkIcon(Widget):
       self._swipe_current_x = mouse_event.pos.x
       self._hold_moved_px = max(self._hold_moved_px, abs(mouse_event.pos.x - self._swipe_start_x),
                                 abs(mouse_event.pos.y - self._hold_start_y))   # VBSM_HOLD_RESTART
+      if self._hold_locked:   # VBSM_HOLD_RESTART: a locked hold is no bookmark swipe (kept off upstream's swipe line)
+        self._swipe_current_x = self._swipe_start_x
       swipe_offset = self._swipe_start_x - self._swipe_current_x
-      # a thumb roll isn't a bookmark swipe; VBSM_HOLD_RESTART: nor is a locked hold
-      self._is_swiping_left = swipe_offset > 6 and not self._hold_locked
+      self._is_swiping_left = swipe_offset > 0
       if self._is_swiping_left:
         self._interacting = True
         if self._state == BookmarkState.HIDDEN and not self._swipe_expired:
