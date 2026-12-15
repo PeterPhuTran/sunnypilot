@@ -885,7 +885,44 @@ Three ideas from StarPilot (github.com/StarPilotHQ/StarPilot, `testing` cb00583,
   the dark. Switch: "true color in camera views" in the driving settings (`cabin_white_balance` in
   `/data/vision_bsm.json`, default on). A failure turns it off for the UI run and logs once.
 
-## Managed files (25) and markers
+### 12. openpilot 1.0 catch-up (2026-12-15)
+openpilot released 1.0 on 2026-12-15 (commaai `5df3948e`). sunnypilot staging `beb96931` carries openpilot master up
+to `56cead85` (sunnypilot's 2026-12-07 sync), 23 commits short of 1.0. This section carries those commits' code until
+sunnypilot syncs them. Each commit was three-way merged onto the branch's copy of its files, so a carried file is
+upstream sunnypilot plus openpilot's own edit, with no fork marker, and sunnypilot's own sync should make the same edit.
+- **Carried** (code that runs on the comma four): locationd's invalid-input limit raised to 0.5 s of bad inputs
+  (#39601; `VBSM_LOC_CAP` caps the counter at the new limit + 1); athenad encodes connect clips only offroad and keeps
+  clips requested onroad queued until the drive ends (#39586, #39602); manager stops updated's whole process group, so
+  git gc's children stop with it (#39600; updated calls `os.setpgrp()`, the only manager child that leads its own group);
+  a steering-wheel press held through engage no longer counts as the lane-change nudge (#39549); a failed GitHub SSH-key
+  fetch keeps the keys already set (#39408); the UI stays on home after a quick ignition cycle (#39409); upstream's
+  revert of the snappier home/camera swipe (#39598); DMoji setup colour and pose bias, lighter onroad shadows (#39610,
+  #39611, #39583); pairing-QR clean-ups (#39621, #39622, #39618); `COMMA_VERSION` "1.0" (no runtime reader: sunnypilot
+  reports its own version).
+- **Hand-merged**: `controls/lib/desire_helper.py` (sunnypilot's lane-turn update stays first, openpilot's press tracking
+  sits just before the lane-change state machine) and `mici/onroad/augmented_road_view.py`: the revert put upstream's
+  swipe line back to `swipe_offset > 0`, the line where `VBSM_HOLD_RESTART` had added `and not self._hold_locked`. The
+  line is now upstream's own, and the hold pins `_swipe_current_x` to the press point a line earlier instead (a locked
+  hold has no swipe offset, so it is still no bookmark swipe), which keeps sunnypilot's own sync of the revert a clean
+  merge. A simulated daily port onto a sunnypilot staging with 1.0 synced merged all 41 managed files cleanly and
+  passed verify, with the carried files then equal to upstream. If sunnypilot puts the press tracking before its
+  lane-turn update instead, the merge is still clean but keeps both copies of the tracking (the second recomputes the
+  same value, so behaviour is unchanged): take upstream's `desire_helper.py` when retiring.
+- **Not carried**: the 1.0 driving models. The bundled models are sunnypilot's own compiled pickles and the car picks
+  its models in Model Manager, whose eGPU list already has 1.0's big model ("Springbock Model (December 08, 2026)");
+  1.0's on-device model "Scarab" is a rename (#39636). Comma 3X settings (#39585, the comma 3X half of #39618), tests,
+  lint, README, `.lfsconfig`, `RELEASES.md`.
+- **Stock modeld** (`selfdrive/modeld/modeld.py`, #39534): the stock runner no longer writes the next recurrent state
+  into the buffer the model is still reading. Only sunnypilot's default model runs this file; the car's Model Manager
+  models run `modeld_v2`, which copies its recurrent state through numpy and never had the bug. Carried for the
+  fallback. Upstream's own `OnroadCycleRequested` write in it (the stock runner's retry), like the one in
+  `device_layout.py`'s reset-calibration button, is upstream's: vbsm_verify's RETRY count blames only writes the fork
+  adds to a carried file.
+- **Retire** after sunnypilot's openpilot 1.0 sync: the daily port takes the identical upstream edits as clean
+  three-way merges, then the §12-only rows below can leave the manifest and this table. A carried file that equals
+  upstream changes nothing, so this is tidying, not a fix.
+
+## Managed files (41) and markers
 
 | File | Mods | Markers |
 |---|---|---|
@@ -893,25 +930,34 @@ Three ideas from StarPilot (github.com/StarPilotHQ/StarPilot, `testing` cb00583,
 | `openpilot/sunnypilot/vision_bsm.py` | §1 (additive file) | — |
 | `openpilot/sunnypilot/ui_watchdog.py` | §3, §4 wedge backstop (additive file) | `VBSM_WATCHDOG`, `VBSM_RESTART`, `VBSM_GPU_WEDGE`, `VBSM_GPU_COLDWAIT`, `VBSM_GPU_COLDCACHE`, `VBSM_SLOWWATCH` |
 | `openpilot/sunnypilot/chestnut_power.py` | §4 (additive file) | `VBSM_GPU_IDLE` |
-| `openpilot/system/manager/process.py` | §3 | `VBSM_RESTART`, `VBSM_EXIT` |
+| `openpilot/system/manager/process.py` | §3; §12 process-group stop | `VBSM_RESTART`, `VBSM_EXIT` |
 | `openpilot/system/manager/process_config.py` | §1, §2b, §3 process entries, backup_manager SIGKILL on stop | `VBSM_EXIT`, `VBSM_PARKWATCH` |
 | `openpilot/selfdrive/car/card.py` | §1 | — |
 | `openpilot/selfdrive/selfdrived/selfdrived.py` | §1 chime, §4 big-model alerts + latch + settle gate + recovery ready | `VBSM_CHIME_HOLD`, `VBSM_CONFIG`, `VBSM_GPU_ALERTS`, `VBSM_SETTLE_GATE`, `VBSM_GPU_RECOVER`, `VBSM_HUD` |
 | `openpilot/sunnypilot/models/fetcher.py` | §6 offline fetch backoff | `VBSM_QUIET` |
 | `openpilot/selfdrive/ui/mici/layouts/settings/driving.py` | §1, §9, §11 settings | `BigConfigControl`, `VBSM_REVERSE_CAM`, `VBSM_CABIN_WB` |
-| `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | §1 preview, §9 reverse view, §10 hold to restart, §11 white balance | `BSM_STATE_PATH`, `VBSM_HUD`, `VBSM_REVERSE_CAM`, `VBSM_HOLD_RESTART`, `VBSM_CABIN_WB` |
-| `openpilot/selfdrive/ui/mici/onroad/hud_renderer.py` | §5 | `VBSM_HUD` |
+| `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | §1 preview, §9 reverse view, §10 hold to restart, §11 white balance; §12 swipe revert | `BSM_STATE_PATH`, `VBSM_HUD`, `VBSM_REVERSE_CAM`, `VBSM_HOLD_RESTART`, `VBSM_CABIN_WB` |
+| `openpilot/selfdrive/ui/mici/onroad/hud_renderer.py` | §5; §12 text shadow alpha | `VBSM_HUD` |
 | `openpilot/selfdrive/ui/mici/layouts/home.py` | §5 parked voltage | `VBSM_HUD` |
-| `openpilot/system/athena/athenad.py` | §2; §6 oversized-log skip | `VBSM_PRIVACY`, `VBSM_QUIET` |
+| `openpilot/system/athena/athenad.py` | §2; §6 oversized-log skip; §12 clips offroad only | `VBSM_PRIVACY`, `VBSM_QUIET` |
 | `openpilot/sunnypilot/modeld_v2/modeld.py` | §4 cap, upstream retry + session gate, readiness, 12 V grace, cold-boot wait, cold cache, firmware gate, in-session recovery; §3 exit; §6 levels | `VBSM_GPU_PPT`, `VBSM_GPU_FALLBACK`, `VBSM_GPU_READY`, `VBSM_GPU_12V_GRACE`, `VBSM_GPU_COLDWAIT`, `VBSM_GPU_COLDCACHE`, `VBSM_GPU_FW_GATE`, `VBSM_GPU_RECOVER`, `VBSM_EXIT`, `VBSM_LOG_LEVEL` |
 | `openpilot/system/hardware/hardwared.py` | §2b park, §3 boot cause, §4 idle power + flash hold + cycle guard, §6 shutdown debounce + rails/flash log level | `VBSM_GPU_IDLE`, `VBSM_CYCLE_GUARD`, `VBSM_PARK`, `VBSM_LOG_LEVEL`, `VBSM_BOOTCAUSE` |
 | `openpilot/selfdrive/pandad/pandad.py` | §2b parkwatch window + park events; §3 boot health | `VBSM_PARKWATCH`, `VBSM_BOOTCAUSE` |
 | `openpilot/sunnypilot/parkwatchd.py` | §2b (additive file) | — |
 | `openpilot/system/hardware/power_monitoring.py` | §2b parked energy budget | `VBSM_PARK` |
-| `openpilot/selfdrive/locationd/locationd.py` | §4 bounded lockout, buffered message validity | `VBSM_LOC_CAP`, `VBSM_LOC_VALID` |
+| `openpilot/selfdrive/locationd/locationd.py` | §4 bounded lockout, buffered message validity; §12 0.5 s invalid-input limit | `VBSM_LOC_CAP`, `VBSM_LOC_VALID` |
 | `openpilot/selfdrive/controls/controlsd.py` | §11 core placement | `VBSM_CORE_SPLIT` |
 | `openpilot/selfdrive/controls/lib/longcontrol.py` | §11 Toyota stopping ramp | `VBSM_TOYOTA_COAST` |
 | `opendbc_repo/opendbc/car/toyota/carcontroller.py` | §11 Toyota coast band | `VBSM_TOYOTA_COAST` |
+| `openpilot/selfdrive/controls/lib/desire_helper.py` | §12 lane-change press counts only after engage | — |
+| `openpilot/system/updated/updated.py` | §12 own process group | — |
+| `openpilot/system/ui/lib/scroll_panel2.py`, `openpilot/system/ui/widgets/scroller.py` | §12 swipe revert | — |
+| `openpilot/selfdrive/ui/widgets/ssh_key.py`, `openpilot/selfdrive/ui/mici/layouts/settings/developer.py` | §12 SSH keys kept on a failed fetch | — |
+| `openpilot/selfdrive/ui/mici/layouts/main.py` | §12 home after a quick ignition cycle | — |
+| `openpilot/selfdrive/ui/mici/layouts/onboarding.py`, `openpilot/selfdrive/ui/mici/onroad/driver_state.py`, `openpilot/selfdrive/ui/mici/onroad/confidence_ball.py` | §12 DMoji, shadows | — |
+| `openpilot/selfdrive/ui/lib/prime_state.py`, `openpilot/selfdrive/ui/widgets/pairing_dialog.py`, `openpilot/selfdrive/ui/mici/layouts/settings/device/prime.py`, `openpilot/selfdrive/ui/mici/layouts/settings/device/device_layout.py` | §12 pairing QR | — |
+| `openpilot/common/version.h` | §12 `COMMA_VERSION` "1.0" | — |
+| `openpilot/selfdrive/modeld/modeld.py` | §12 stock runner's recurrent-state fix | — |
 
 Retired: `VBSM_VIPC_POOL` and `mici/onroad/cameraview.py` (§8, 2026-11-29, upstream's camera view pools its
 clients); the HUD's dimmed wheel and relocated dmoji (§5, 2026-11-29, upstream's side panel); the eGPU retry family (§4, 2026-10-19, upstream's retry adopted): `VBSM_GPU_KICK`, `VBSM_GPU_KICK_ARMED`,
