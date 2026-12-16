@@ -480,7 +480,12 @@ class AugmentedRoadView(CameraView):
     self._bookmark_icon.parent_touch_valid = lambda: self.enabled and self._touch_valid()
     self._long_indicator = LongIndicator()
     self._alert_renderer = ReverseAlertRenderer()
-    self._driver_state_renderer = DriverStateRenderer(background=False)
+    try:  # VBSM_DM3D: the comma 3 face, not the dmoji; the dmoji if the face cannot be built (upstream moved its parts)
+      from openpilot.selfdrive.ui.mici.onroad.driver_state_3d import DriverState3DRenderer
+      self._driver_state_renderer = DriverState3DRenderer(background=False)
+    except Exception:
+      cloudlog.exception("VBSM_DM3D: the comma 3 face failed to load, showing the dmoji")
+      self._driver_state_renderer = DriverStateRenderer(background=False)
     self._status = StatusFade(0.1)
     self._confidence_ball = ConfidenceBall()
     self._offroad_label = UnifiedLabel("start the car", 46, FontWeight.DISPLAY,

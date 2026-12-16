@@ -22,8 +22,12 @@ KM_TO_MILE = 0.621371
 CRUISE_DISABLED_CHAR = '–'
 
 SET_SPEED_PERSISTENCE = 2.5  # seconds
-# VBSM_HUD: how long the chestnut status icon lingers after a state change, so the state is readable
+# VBSM_HUD: how long the chestnut status icon lingers after a state change, so the state is readable. It pops up in the
+# side panel's set-speed slot for this long, in place of the set speed or the wheel, then gives the slot back.
 CHESTNUT_PERSISTENCE = 6.0  # seconds
+# VBSM_HUD: a +/- press (a change from one set speed to another) ends the pop-up, so the number being adjusted always
+# shows; not within this long of the pop-up starting, so a SET that engages (and replaces a retained speed) keeps it
+CHESTNUT_SET_GRACE = 1.0  # seconds
 WHEEL_SIZE = 52
 WHEEL_WHITE = rl.Color(255, 255, 255, 255)
 WHEEL_GREEN = rl.Color(0, 255, 64, 255)
@@ -181,6 +185,7 @@ class HudRenderer(Widget):
     self._txt_chestnut_green: rl.Texture = gui_app.texture('icons_mici/chestnut_green.png', 48, 36)
     self._txt_chestnut_orange: rl.Texture = gui_app.texture('icons_mici/chestnut_orange.png', 61, 36)
     self._chestnut_icon: rl.Texture | None = None
+    self._chestnut_shown: rl.Texture | None = None  # VBSM_HUD: the icon being drawn, kept while it fades out
     self._status = StatusFade(0.1)
     self._wheel_critical_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
     self._wheel_angle_filter = FirstOrderFilter(0, 0.1, 1 / gui_app.target_fps)
@@ -238,6 +243,10 @@ class HudRenderer(Widget):
       self._set_speed_changed_time = 0
     if engaged != self._engaged:
       self._chestnut_fade_time = rl.get_time() if engaged else 0
+    # VBSM_HUD: +/- ends an eGPU pop-up so the adjusted set speed shows (CHESTNUT_SET_GRACE)
+    if (0 < self.set_speed < SET_SPEED_NA and 0 < set_speed < SET_SPEED_NA and set_speed != self.set_speed and
+        rl.get_time() - self._chestnut_fade_time > CHESTNUT_SET_GRACE):
+      self._chestnut_fade_time = float('-inf')
     self._engaged = engaged
     self.set_speed = set_speed
     self.is_cruise_set = 0 < self.set_speed < SET_SPEED_NA
@@ -262,13 +271,13 @@ class HudRenderer(Widget):
     if self.is_cruise_set:
       self._draw_set_speed(rect)
 
-    self._draw_model_source(rect)
-
   def render_steering_wheel(self, rect: rl.Rectangle) -> None:
     """Draw the steering wheel centered at the bottom of rect, after render() has updated state."""
     self._update_wheel_speed()  # VBSM_HUD
+    self._update_model_source()  # VBSM_HUD: the eGPU pop-up shares the slot
     self._draw_steering_wheel(rect)
     self._draw_wheel_speed(rect)  # VBSM_HUD
+    self._draw_model_source(rect)  # VBSM_HUD
 
   def _update_wheel_speed(self) -> None:
     """VBSM_HUD: the wheel's slot shows the set speed while there is one, the wheel otherwise. "There is one" = the
@@ -297,34 +306,42 @@ class HudRenderer(Widget):
     pos_y = int(rect.y + rect.height - 10 - WHEEL_SIZE / 2)
     rotation = -ui_state.sm['carState'].steeringAngleDeg * self._wheel_angle_filter.x
     alpha = 255 * (1 - (1 - DIMMED_ICON_ALPHA) * self._status.weight(UIStatus.DISENGAGED)) * mix
+    alpha *= 1 - self._chestnut_alpha_filter.x  # VBSM_HUD: the eGPU pop-up takes the slot
+    if alpha < 1:
+      return
 
     self._wheel_digits.draw(self._wheel_speed_text, pos_x, pos_y, rotation, rl.Color(color.r, color.g, color.b, int(alpha)),
                             WHEEL_SPEED_MAX_WIDTH)
 
-  def _draw_model_source(self, rect: rl.Rectangle) -> None:
-    loading = ui_state.chestnut_state == ChestnutState.LOADING
-    if loading:
-      icon = self._txt_chestnut
-      opacity = 0.35 + 0.65 * (0.5 - 0.5 * math.cos(rl.get_time() * 6.0))
-    elif ui_state.chestnut_state in (ChestnutState.UNCOMPILED, ChestnutState.FAILED):
-      icon = self._txt_chestnut_orange
-      opacity = 1.0
-    elif ui_state.chestnut_state == ChestnutState.ACTIVE:
-      icon = self._txt_chestnut_green
-      opacity = 1.0
-    else:
-      return
-
+  def _update_model_source(self) -> None:
+    """VBSM_HUD: the eGPU state pops up in the side panel's set-speed slot for CHESTNUT_PERSISTENCE after it changes
+    and on engage, in place of the set speed or the wheel, then fades and gives the slot back. Loading pulses for the
+    same time, not for the whole load (the set speed would be hidden that long); ready or failed pops up again when
+    the load ends. The road view draws the slot offroad too: no icon there."""
+    icon = None
+    if ui_state.started:
+      if ui_state.chestnut_state == ChestnutState.LOADING:
+        icon = self._txt_chestnut
+      elif ui_state.chestnut_state in (ChestnutState.UNCOMPILED, ChestnutState.FAILED):
+        icon = self._txt_chestnut_orange
+      elif ui_state.chestnut_state == ChestnutState.ACTIVE:
+        icon = self._txt_chestnut_green
     if icon is not self._chestnut_icon:
-      self._chestnut_fade_time = rl.get_time()
       self._chestnut_icon = icon
-    # VBSM_HUD: linger longer than the set-speed fade so the state is readable
-    visible = loading or rl.get_time() - self._chestnut_fade_time < CHESTNUT_PERSISTENCE
-    alpha = self._chestnut_alpha_filter.update(visible)
-    if alpha < 1e-2:
-      return
+      if icon is not None:
+        self._chestnut_fade_time = rl.get_time()
+        self._chestnut_shown = icon
+    visible = icon is not None and rl.get_time() - self._chestnut_fade_time < CHESTNUT_PERSISTENCE
+    self._chestnut_alpha_filter.update(visible)
 
-    pos = rl.Vector2(rect.x + 14, rect.y + rect.height - 10 - icon.height)
+  def _draw_model_source(self, rect: rl.Rectangle) -> None:
+    """VBSM_HUD: the eGPU icon upright at the slot's center (the wheel's and the set speed's center)."""
+    alpha = self._chestnut_alpha_filter.x
+    icon = self._chestnut_shown
+    if alpha < 1e-2 or icon is None:
+      return
+    opacity = 0.35 + 0.65 * (0.5 - 0.5 * math.cos(rl.get_time() * 6.0)) if icon is self._txt_chestnut else 1.0
+    pos = rl.Vector2(int(rect.x + (rect.width - icon.width) / 2), int(rect.y + rect.height - 10 - WHEEL_SIZE / 2 - icon.height / 2))
     rl.draw_texture_ex(icon, pos, 0.0, 1.0, rl.Color(255, 255, 255, int(255 * opacity * alpha)))
 
   def _draw_steering_wheel(self, rect: rl.Rectangle) -> None:
@@ -342,6 +359,7 @@ class HudRenderer(Widget):
 
     alpha = 255 * (1 - (1 - DIMMED_ICON_ALPHA) * self._status.weight(UIStatus.DISENGAGED))
     alpha *= 1 - self._wheel_speed_mix_filter.x  # VBSM_HUD: the set speed takes the wheel's place
+    alpha *= 1 - self._chestnut_alpha_filter.x  # VBSM_HUD: and the eGPU pop-up takes both
     if alpha < 1:  # VBSM_HUD: nothing would show, and on the CPU renderer an invisible draw costs as much as a visible one
       return
     rl.draw_texture_pro(wheel_txt, rl.Rectangle(0, 0, wheel_txt.width, wheel_txt.height),
