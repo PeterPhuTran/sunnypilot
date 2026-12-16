@@ -15,6 +15,7 @@
     "openpilot/system/athena/athenad.py",
     "openpilot/sunnypilot/modeld_v2/modeld.py",
     "openpilot/selfdrive/ui/mici/onroad/hud_renderer.py",
+    "openpilot/selfdrive/ui/mici/onroad/driver_state_3d.py",
     "openpilot/system/hardware/hardwared.py",
     "openpilot/sunnypilot/chestnut_power.py",
     "openpilot/sunnypilot/models/fetcher.py",
