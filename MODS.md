@@ -656,6 +656,21 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   LTSSM must read L0), because the import alone stopped every `on`/`off`/`status`. On 8516b768 the F3=0 rail cut is accepted: 40 of 40 `chestnut gpu rails cmd=off` succeeded from
   2026-10-20 to 10-23. Still unmeasured: the ~1 mA in `chestnut_power.py status` after a park of 120 s or more with
   12 V held.
+- **Telemetry reconnect** (`VBSM_GPU_TELEMETRY`, `system/hardware/chestnut/monitoring.py`, NEW managed file,
+  2026-12-17): hardwared's upstream `chestnutState` thread (the bridge's supply voltage, current, fault and link state
+  at 10 Hz, plus modeld's GPU telemetry) opened the bridge through one libusb context kept for hardwared's whole run.
+  AGNOS runs no udevd, so libusb gets no hotplug events: a context knows only the devices that were there when it was
+  made, and it drops a device for good after an open fails with "no device". The bridge enumerates about when
+  hardwared starts (on one boot the bridge at 3.87 s, hardwared at 3.92 s), so on a boot where it came up late, or
+  dropped off the bus once, the thread never found it and the whole boot logged no `chestnutState` (two drives in a
+  row on 2026-12-16/17, out of 29 over ten days). Driving was unaffected, because modeld opens the bridge itself. But
+  those drives had no eGPU telemetry in their logs, and hardwared's chestnut offroad alerts (power lost, link down,
+  overheated) had no state to judge. The thread now makes a fresh context for every open attempt, and an open bridge
+  keeps its context as before. A parked logical disconnect of bus 4 reproduces the bug on the real bridge and shows
+  the fix: upstream's thread never reads the bridge again, and the fixed one is back within a second at 10 Hz, also
+  when it starts while the bridge is gone. The extra bus scan runs once a second, and only while the bridge is in
+  sysfs but not open. An open that keeps failing logs `chestnut telemetry open failed` (the first time, then once a
+  minute), and the open that follows logs `chestnut telemetry opened`. Upstream's copy has the same single context.
 
 ### 5. Driver HUD — `VBSM_HUD`
 - Experimental mode (retired 2026-10-19): upstream b50b82f9 made the e2e plan permanent and deleted the
@@ -965,7 +980,7 @@ upstream sunnypilot plus openpilot's own edit, with no fork marker, and sunnypil
   shows; a SET at engage changes the speed in the same moment and keeps it. Offroad the slot never shows the icon.
   The orange icon (60 px with its "!") fits the 72 px panel.
 
-## Managed files (42) and markers
+## Managed files (43) and markers
 
 | File | Mods | Markers |
 |---|---|---|
@@ -986,6 +1001,7 @@ upstream sunnypilot plus openpilot's own edit, with no fork marker, and sunnypil
 | `openpilot/system/athena/athenad.py` | §2; §6 oversized-log skip; §12 clips offroad only | `VBSM_PRIVACY`, `VBSM_QUIET` |
 | `openpilot/sunnypilot/modeld_v2/modeld.py` | §4 cap, upstream retry + session gate, readiness, 12 V grace, cold-boot wait, cold cache, firmware gate, in-session recovery; §3 exit; §6 levels | `VBSM_GPU_PPT`, `VBSM_GPU_FALLBACK`, `VBSM_GPU_READY`, `VBSM_GPU_12V_GRACE`, `VBSM_GPU_COLDWAIT`, `VBSM_GPU_COLDCACHE`, `VBSM_GPU_FW_GATE`, `VBSM_GPU_RECOVER`, `VBSM_EXIT`, `VBSM_LOG_LEVEL` |
 | `openpilot/system/hardware/hardwared.py` | §2b park, §3 boot cause, §4 idle power + flash hold + cycle guard, §6 shutdown debounce + rails/flash log level | `VBSM_GPU_IDLE`, `VBSM_CYCLE_GUARD`, `VBSM_PARK`, `VBSM_LOG_LEVEL`, `VBSM_BOOTCAUSE` |
+| `openpilot/system/hardware/chestnut/monitoring.py` | §4 telemetry reconnect | `VBSM_GPU_TELEMETRY` |
 | `openpilot/selfdrive/pandad/pandad.py` | §2b parkwatch window + park events; §3 boot health | `VBSM_PARKWATCH`, `VBSM_BOOTCAUSE` |
 | `openpilot/sunnypilot/parkwatchd.py` | §2b (additive file) | — |
 | `openpilot/system/hardware/power_monitoring.py` | §2b parked energy budget | `VBSM_PARK` |
