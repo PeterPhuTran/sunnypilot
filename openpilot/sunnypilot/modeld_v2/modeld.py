@@ -671,6 +671,16 @@ def wait_chestnut_ready(t_main: float) -> str:
 # "Big Model Ready" and runs the load's settling window. At most CHESTNUT_RECOVER_MAX attempts per modeld; native
 # adapters only. Each failure also logs "chestnut failure probe" (link state, bridge supply and LTSSM, the kernel's
 # USB lines) to find out what breaks the link.
+# 2026-12-16: the first failure of another kind, "model output not finite" (Springbock, engaged at 16 m/s), came over a
+# healthy link (error word 0, both transfers done, 12.65 V, PCIe L0), and the attempt at the next stop logged no
+# outcome before the driver restarted the device 6.5 s later, modelV2 held back all along (commIssue). The full path
+# above had never been timed on the eGPU. A non-finite output over a clean link now takes a SOFT attempt: no bridge
+# read, no settle, no tinygrad reset (the eGPU answered, so none of them has anything to fix), only the reference
+# check from a zeroed state, i.e. two model runs. The link is read again (host memory, no USB traffic) when the attempt
+# starts; if it is no longer clean the full path runs. A second non-finite failure in one modeld keeps the SoC model
+# (CHESTNUT_RECOVER_NAN_MAX): the inputs that caused it can come again, and each failure while engaged is a "TAKE
+# CONTROL IMMEDIATELY". Every attempt logs "chestnut recovery step" when it starts and after each stage, so a stuck
+# attempt shows where it stuck.
 CHESTNUT_RECOVER_HOLD_S = 1.0
 CHESTNUT_RECOVER_FIRST_S = 5.0     # from a failure to the first attempt
 CHESTNUT_RECOVER_RETRY_S = 60.0    # from a failed attempt to the next one
@@ -681,10 +691,25 @@ CHESTNUT_RECOVER_TOL = 1e-3        # relative and absolute tolerance of the refe
 CHESTNUT_RECOVER_RUNS = 2          # reference runs per attempt: the first starts from usb_reset's zeroed chunk count,
                                    # the second from the count the first left (usb_begin's fence), as every frame does
 CHESTNUT_RECOVER_SERVICES = ("selfdriveState", "selfdriveStateSP", "carControl", "carState")
+CHESTNUT_RECOVER_NAN_MSG = "model output not finite"   # ModelState.run()'s (upstream's) check; another text = the full path
+CHESTNUT_RECOVER_NAN_MAX = 1       # non-finite-output failures recovered from per modeld; the next one keeps the SoC model
 # bench trigger: while this file exists and the car sits at a disengaged standstill, the next big-model run starts with
 # the link marked failed, which is what a real transfer error leaves (every later transfer skipped, the eGPU queue
 # starved); the file is removed when used. Checked once a second
 CHESTNUT_INJECT_FILE = "/dev/shm/vbsm_gpu_inject_link_error"
+# the same for the soft path (2026-12-16): the next big-model run's outputs are fine, but it fails the way a non-finite
+# output does, so the soft attempt can be watched on the eGPU (its link stays clean)
+CHESTNUT_INJECT_NAN_FILE = "/dev/shm/vbsm_gpu_inject_nan"
+
+
+def chestnut_inject_nan() -> bool:
+  """VBSM_GPU_RECOVER bench trigger (CHESTNUT_INJECT_NAN_FILE), one-shot; the caller checks the standstill. Never raises."""
+  try:
+    os.remove(CHESTNUT_INJECT_NAN_FILE)
+  except OSError:
+    return False
+  cloudlog.event("chestnut nan injected", error=True)
+  return True
 
 
 def chestnut_safe_to_swap(sm) -> bool:
@@ -736,6 +761,11 @@ def chestnut_link_state(dev) -> dict:
     return {"err": None, "xfers": None, "state_error": repr(e)[:160]}
 
 
+def chestnut_link_clean(state: dict) -> bool:
+  """VBSM_GPU_RECOVER: a chestnut_link_state() with the error word 0 and neither batch transfer in flight."""
+  return state.get("err") == 0 and not any(x[0] == 0xff for x in (state.get("xfers") or []))
+
+
 def chestnut_settle_transfers(dev, timeout_s: float) -> bool:
   """VBSM_GPU_RECOVER: run libusb's event loop until neither batch transfer is in flight, at most timeout_s. A transfer
   left in flight by the failure keeps status 0xff until someone handles events, usb_reset keeps that status, and the
@@ -777,34 +807,47 @@ def chestnut_reference_diff(reference, outputs) -> float:
   return worst
 
 
-def chestnut_recover(model) -> dict:
+def chestnut_recover(model, soft: bool = False) -> dict:
   """VBSM_GPU_RECOVER: one attempt on the main thread, between frames. 'ok' only when the model gave its load-time
-  reference again from a zeroed state, and it is left zeroed. Raises when the link is dead (the SoC model stays)."""
+  reference again from a zeroed state, and it is left zeroed. Raises when the link is dead (the SoC model stays).
+  soft (a non-finite output over a clean link): the reference check only, if the link is still clean; else the full
+  path (bridge read, settle, tinygrad reset, then the check)."""
   t0 = time.monotonic()
   dev = Device[model.DEV]
   res = {"before": chestnut_link_state(dev)}
+  mode = res["mode"] = "soft" if soft and chestnut_link_clean(res["before"]) else "full"
+
+  def step(name: str) -> None:   # the outcome event only comes at the end: these show where a stuck attempt stuck
+    cloudlog.event("chestnut recovery step", step=name, mode=mode, t=round(time.monotonic() - t0, 3))
+
+  step("start")
   # a legacy (non-native) adapter keeps its frame and feature queues on the device through reset_warmup_buffers(), so
   # its runs never start from the warmup's state and the check below could never pass
   if not getattr(dev, "can_recover", False) or model.reference is None or not model.adapter.is_native:
     return res | {"ok": False, "why": "no recovery path"}
-  if getattr(dev, "is_usb", False):
-    # a dead link or a dropped supply would only run tinygrad into its 10-30 s timeouts: read the bridge first
-    # (own usbdevfs fd, 2 s per read at worst)
-    res |= chestnut_fields(raw := chestnut_raw())
-    if raw is None or raw[0] < CHESTNUT_POWERED_MV or raw[2] != CHESTNUT_PCIE_L0:
-      return res | {"ok": False, "why": "link not up"}
-    if not chestnut_settle_transfers(dev, CHESTNUT_RECOVER_SETTLE_S):
-      return res | {"ok": False, "why": "a batch transfer is still in flight"}
-  # tinygrad's own hang recovery (ops_amd PCIIface), on its error-state path: the MEC reset then skips the graceful
-  # dequeue of each active queue (up to 10 s apiece) that a queue starved by the link would run out
-  dev.iface.dev_impl.is_err_state = True
-  dev.iface._collect_interrupts(reset=True)
+  if mode == "full":
+    if getattr(dev, "is_usb", False):
+      # a dead link or a dropped supply would only run tinygrad into its 10-30 s timeouts: read the bridge first
+      # (own usbdevfs fd, 2 s per read at worst)
+      res |= chestnut_fields(raw := chestnut_raw())
+      step("bridge read")
+      if raw is None or raw[0] < CHESTNUT_POWERED_MV or raw[2] != CHESTNUT_PCIE_L0:
+        return res | {"ok": False, "why": "link not up"}
+      if not chestnut_settle_transfers(dev, CHESTNUT_RECOVER_SETTLE_S):
+        return res | {"ok": False, "why": "a batch transfer is still in flight"}
+      step("transfers settled")
+    # tinygrad's own hang recovery (ops_amd PCIIface), on its error-state path: the MEC reset then skips the graceful
+    # dequeue of each active queue (up to 10 s apiece) that a queue starved by the link would run out
+    dev.iface.dev_impl.is_err_state = True
+    dev.iface._collect_interrupts(reset=True)
+    step("reset done")
   worst = 0.0
-  for _ in range(CHESTNUT_RECOVER_RUNS):
+  for i in range(CHESTNUT_RECOVER_RUNS):
     model.adapter.reset_warmup_buffers()
     model.prev_desire[:] = 0
     frames, transforms, inputs = model.adapter.get_dummy_inputs()
     worst = max(worst, chestnut_reference_diff(model.reference, model.run(frames, transforms, inputs)))
+    step(f"run {i + 1}")
   model.adapter.reset_warmup_buffers()
   model.prev_desire[:] = 0
   ok = worst <= 1.0
@@ -848,16 +891,24 @@ class ChestnutRecovery:
     self.safe_since: float | None = None
     self.attempts = 0
     self.probe: threading.Thread | None = None
+    self.soft = False      # the last failure was a non-finite output over a clean link
+    self.nan_failures = 0
 
-  def failed(self, now: float) -> None:
+  def failed(self, now: float, exc: BaseException | None = None) -> None:
     self.pending, self.ready, self.announce = True, False, False
     self.next_t, self.safe_since = now + CHESTNUT_RECOVER_FIRST_S, None
-    self.probe = threading.Thread(target=chestnut_failure_probe, args=(chestnut_link_state(Device[self.big.DEV]), self.attempts),
-                                  daemon=True)
+    state = chestnut_link_state(Device[self.big.DEV])
+    nan = isinstance(exc, RuntimeError) and str(exc) == CHESTNUT_RECOVER_NAN_MSG
+    self.nan_failures += nan
+    self.soft = nan and chestnut_link_clean(state)
+    state |= {"kind": "nonfinite" if nan else "other", "soft": self.soft, "nan_failures": self.nan_failures}
+    self.probe = threading.Thread(target=chestnut_failure_probe, args=(state, self.attempts), daemon=True)
     self.probe.start()
 
   def due(self, now: float, safe: bool) -> bool:
     if not self.pending or self.attempts >= CHESTNUT_RECOVER_MAX or (self.probe is not None and self.probe.is_alive()):
+      return False
+    if self.nan_failures > CHESTNUT_RECOVER_NAN_MAX:
       return False
     if not safe:
       self.safe_since = None
@@ -868,7 +919,7 @@ class ChestnutRecovery:
 
   def attempt(self) -> bool:
     try:
-      res = chestnut_recover(self.big)
+      res = chestnut_recover(self.big, soft=self.soft)
     except Exception as e:
       cloudlog.exception("chestnut recovery raised")
       res = {"ok": False, "why": repr(e)[:200]}
@@ -1190,6 +1241,8 @@ def main(demo=False):
     if chestnut_recovery is not None and model.chestnut and sm.frame % 20 == 0 and \
        os.path.exists(CHESTNUT_INJECT_FILE) and chestnut_safe_to_swap(sm):   # VBSM_GPU_RECOVER bench trigger
       chestnut_inject_link_error(Device[model.DEV])
+    inject_nan = chestnut_recovery is not None and model.chestnut and sm.frame % 20 == 0 and \
+      os.path.exists(CHESTNUT_INJECT_NAN_FILE) and chestnut_safe_to_swap(sm) and chestnut_inject_nan()   # VBSM_GPU_RECOVER bench trigger
     desire = DH.desire
     is_rhd = sm["driverMonitoringState"].isRHD
     frame_id = sm["narrowRoadCameraState"].frameId
@@ -1255,7 +1308,9 @@ def main(demo=False):
       send_chestnut = (chestnut_state is not None and
                        run_count % round(model.constants.MODEL_FREQ / SERVICE_LIST['chestnutGpuState'].frequency) == 0)
       model_output = model.run(bufs, transforms, inputs, chestnut_state.send if send_chestnut else None)
-    except Exception:
+      if inject_nan:   # VBSM_GPU_RECOVER bench trigger: fail this good run the way a non-finite one fails
+        raise RuntimeError(CHESTNUT_RECOVER_NAN_MSG)
+    except Exception as e:
       if not model.chestnut:
         raise
       cloudlog.exception("big model failed, fall back to small")
@@ -1267,7 +1322,7 @@ def main(demo=False):
       run_count = 0
       model_output = None
       if chestnut_recovery is not None:   # VBSM_GPU_RECOVER
-        chestnut_recovery.failed(time.monotonic())
+        chestnut_recovery.failed(time.monotonic(), e)
     mt2 = time.perf_counter()
     model_execution_time = mt2 - mt1
 

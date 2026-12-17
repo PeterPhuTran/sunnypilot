@@ -591,9 +591,10 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   since the 2026-11-29 tinygrad, which removed `support.usb._host_block`), then tinygrad's own hang recovery on its
   error-state path (`is_err_state`, then
   `_collect_interrupts(reset=True)`: MEC reset without the graceful 10 s dequeue waits, SDMA re-init, rings,
-  timelines, error word, `usb_reset`), so an attempt stays well under a second and far from ui_watchdog's 15 s freeze
-  kill. Check: the model must give, twice and from a zeroed state, the same outputs as its load-time warmup for the
-  same dummy inputs (tolerance 1e-3, non-finite fails); otherwise the SoC model stays. Swap: only if the gate still
+  timelines, error word, `usb_reset`), meant to stay well under a second and far from ui_watchdog's 15 s freeze
+  kill (never timed on the eGPU itself; see the 2026-12-16 note below). Check: the model must give, twice and from a
+  zeroed state, the same outputs as its load-time warmup for the same dummy inputs (tolerance 1e-3, non-finite
+  fails); otherwise the SoC model stays. Swap: only if the gate still
   holds once the attempt is over (else the checked model waits for it); the big model starts from an empty history,
   as at a drive start, and so does the SoC model on a later fallback. modeld writes `ChestnutActive` after the big
   model's first modelV2 is out; selfdrived treats False -> True without a load like the end of one ("Big Model
@@ -606,6 +607,20 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   stopped and disengaged marks the link failed before the next big-model run, so the whole fallback and recovery can
   be watched without driving. It covers the common case (the run skips the link and the eGPU queue starves at its
   first copy-in), not a degraded link or a transfer left in flight.
+  **Soft attempt for a non-finite output (2026-12-16).** The first failure of another kind, upstream's `model output
+  not finite` (Springbock, engaged at 16 m/s), came over a healthy link (error word 0, both transfers done, 12.65 V,
+  PCIe L0). At the next stop the full attempt above started, held modelV2 back (commIssue) and logged no outcome
+  before the driver restarted the device 6.5 s later. Now a non-finite output over a clean link (error word 0, no
+  transfer in flight) takes a soft attempt: no bridge read, no settle and no tinygrad reset (the eGPU answered, so
+  they have nothing to fix), only the reference check from a zeroed state (two model runs). The link is read again
+  from host memory when the attempt starts; if it is no longer clean, the full path runs. A second non-finite failure
+  in one modeld keeps the SoC model (`CHESTNUT_RECOVER_NAN_MAX` = 1): the inputs that caused it can come again, and
+  each failure while engaged is a "TAKE CONTROL IMMEDIATELY". Every attempt logs `chestnut recovery step` when it
+  starts and after each stage (`bridge read`, `transfers settled`, `reset done`, `run 1`, `run 2`, with seconds and
+  the mode), so a stuck attempt shows where it stuck; `chestnut failure probe` also records the kind (`nonfinite` or
+  `other`), whether the attempt will be soft, and the count of non-finite failures. Bench trigger for this path:
+  `touch /dev/shm/vbsm_gpu_inject_nan` (same conditions, one-shot) fails the next big-model run the way a non-finite
+  output does, after the run itself went fine, so the soft attempt runs on the real eGPU over a clean link.
 - **Retired 2026-10-19** (upstream's retry adopted): the automatic kick (`VBSM_GPU_KICK`) and its cooldown fix,
   `VBSM_GPU_KICK_ARMED`, the rail-gated mid-drive retry (`VBSM_GPU_RETRY`) and the driver request
   (`VBSM_GPU_KICK_REQUEST`, `/dev/shm/vbsm_gpu_kick_request`): competing retry paths, and a failed kick reload with
@@ -657,8 +672,9 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   (`carState.cruiseState.available`), so the driver sees what RES will bring back; otherwise the number leaves after
   the stock 2.5 s. Offroad the slot always shows the wheel. Nothing is drawn at the top left of the camera view any
   more: upstream's `_draw_set_speed` is back to upstream's code and stays hidden through its own switch
-  (`set_can_draw_top_icons` always stores False), so `drawing_top_icons()` is always False and the dmoji and the
-  following-distance bars never yield. Two digits are about 53 px wide (the wheel is 52); three digits shrink to 58 px.
+  (`set_can_draw_top_icons` always stores False), so `drawing_top_icons()` is always False and the driver-monitoring
+  icon (the comma 3 face since 2026-12-16, §13) and the following-distance bars never yield. Two digits are about
+  53 px wide (the wheel is 52); three digits shrink to 58 px.
   How it is drawn: `raylib_nb` binds no rotated text, a texture cannot be read back, and drawing into a texture in the
   middle of a frame drops the frame's drawing transform. So `RotatingDigits` draws the ten digits once, when the UI
   starts, at twice the size into one texture (text drawn into a texture has hard edges; shown at half size it is
@@ -1009,6 +1025,7 @@ left the managed set with it).
 | `/data/vbsm_park_budget_wh` | parked energy allowance in whole Wh (clamped 5–30; absent = stock 30), §2b |
 | `/data/parkwatch.json` | its presence enables `parkwatchd` (process_config); ntfy server and topic, parked watch window `window_s` (default 1200 s), §2b |
 | `/dev/shm/vbsm_sync_active` | touched by the Pi's footage sync per batch; fresh (<30 min) = budget/timer shutdown rules suspended, voltage rule kept |
+| `/dev/shm/vbsm_gpu_inject_nan` | bench trigger for `VBSM_GPU_RECOVER`'s soft attempt (§4, 2026-12-16): at a disengaged standstill only, the next big-model run fails the way a non-finite output does (its outputs were fine); one-shot, removed when used |
 | `/dev/shm/vbsm_gpu_inject_link_error` | bench trigger for `VBSM_GPU_RECOVER` (§4): at a disengaged standstill only, the next big-model run starts with the USB link marked failed; one-shot, removed when used |
 
 ## Operational notes
