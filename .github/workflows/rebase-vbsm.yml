@@ -292,6 +292,18 @@ jobs:
           count 'if not self.params.get_bool("ChestnutRetry") and not engaged and (self.cycle_asked is None or self.cycle_asked[0] != pid):' "$U" 1
           check '^ *wait_for_chestnut()$' "$M"   # the call: a comment in the constants names it too
           check 'if not model.chestnut:' "$M"
+          # VBSM_GPU_RECOVER (MODS.md s4, 2026-12-16): a non-finite output over a clean link takes the soft attempt (no
+          # tinygrad reset; the full one held modelV2 back 6.5 s+ at a stop), the failure hands its exception over to
+          # pick it, a second one keeps the SoC model, and every attempt logs its stages. A port that loses any of
+          # these brings the freeze back unseen, and a reworded upstream raise silently means the full path again
+          check VBSM_GPU_RECOVER "$M"
+          count 'chestnut_recovery.failed(time.monotonic(), e)' "$M" 1
+          count 'res = chestnut_recover(self.big, soft=self.soft)' "$M" 1
+          count 'nan = isinstance(exc, RuntimeError) and str(exc) == CHESTNUT_RECOVER_NAN_MSG' "$M" 1
+          count 'CHESTNUT_RECOVER_NAN_MSG = "model output not finite"' "$M" 1
+          count 'raise RuntimeError("model output not finite")' "$M" 1
+          count 'if self.nan_failures > CHESTNUT_RECOVER_NAN_MAX:' "$M" 1
+          count 'cloudlog.event("chestnut recovery step"' "$M" 1
           # the fork's rules around it: session gate, final-at-once outcomes (blocking write), product-gated USB
           # traffic, firmware gate, cold-cache budget, exact-proctitle wedge match with a cycle grace, ROM guard
           check 'respawned = CHESTNUT and loading_prev is not None' "$M"
