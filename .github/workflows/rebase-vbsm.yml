@@ -175,6 +175,7 @@ jobs:
           HW=openpilot/system/hardware/hardwared.py
           SD=openpilot/selfdrive/selfdrived/selfdrived.py
           CP=openpilot/sunnypilot/chestnut_power.py
+          MON=openpilot/system/hardware/chestnut/monitoring.py
           # (A) the manifest describes this commit: base = upstream staging, NEW is in the history (a direct
           #     parent), every managed file exists, and nothing outside the manifest differs from upstream
           [ "$NEWBASE" = "${{ steps.port.outputs.new }}" ] \
@@ -205,6 +206,13 @@ jobs:
           check VBSM_GPU_IDLE    "$HW"
           check VBSM_CYCLE_GUARD "$HW"
           check VBSM_GPU_IDLE    "$CP"
+          # VBSM_GPU_TELEMETRY (MODS.md s4): hardwared's chestnutState thread makes a fresh libusb context for every open
+          # attempt. AGNOS has no udevd, so one context kept for the thread's run never sees a bridge that enumerates
+          # late or drops off once, and the boot logs no eGPU telemetry. Upstream's single context must not come back.
+          check VBSM_GPU_TELEMETRY "$MON"
+          count 'context = usb1.USBContext()' "$MON" 1
+          count 'context.close()' "$MON" 2
+          absent 'with usb1.USBContext() as context' "$MON"
           check VBSM_QUIET       openpilot/sunnypilot/models/fetcher.py
           check VBSM_HUD         openpilot/selfdrive/ui/mici/layouts/home.py
           check uiwatchdog       openpilot/system/manager/process_config.py
