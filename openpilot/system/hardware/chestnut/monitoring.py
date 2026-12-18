@@ -5,6 +5,7 @@ import usb1
 import openpilot.cereal.messaging as messaging
 from openpilot.cereal.services import SERVICE_LIST
 from openpilot.common.hardware.usb import CHESTNUT_USB_PRODUCT, get_usb_state, is_chestnut_usb_id
+from openpilot.common.swaglog import cloudlog
 
 
 def read_chestnut_state(handle, gpu_state=None):
@@ -26,28 +27,51 @@ def read_chestnut_state(handle, gpu_state=None):
 def chestnut_state_thread(end_event):
   pm = messaging.PubMaster(['chestnutState'])
   sm = messaging.SubMaster(['chestnutGpuState'])
-  with usb1.USBContext() as context:
-    handle = None
-    try:
-      while not end_event.is_set():
-        if handle is None:
-          devices = [d for d in get_usb_state() if is_chestnut_usb_id(d['vendorId'], d['productId']) and
-                     d['product'] == CHESTNUT_USB_PRODUCT]
-          if len(devices) == 1:
-            try:
-              handle = context.openByVendorIDAndProductID(devices[0]['vendorId'], devices[0]['productId'], skip_on_error=True)
-            except usb1.USBError:
-              pass
-        if handle is not None:
-          sm.update(0)
-          gpu_valid = sm.alive['chestnutGpuState'] and sm.valid['chestnutGpuState']
-          msg = read_chestnut_state(handle, sm['chestnutGpuState'] if gpu_valid else None)
-          if not msg.valid:
-            handle.close()
-            handle = None
-          msg.valid &= not sm.seen['chestnutGpuState'] or gpu_valid
-          pm.send('chestnutState', msg)
-        end_event.wait(1 / SERVICE_LIST['chestnutState'].frequency if handle is not None else 1.)
-    finally:
+  # VBSM_GPU_TELEMETRY: a fresh libusb context for every open attempt, not one for the thread's whole run. AGNOS runs
+  # no udevd, so libusb gets no hotplug events: a context knows only the devices that were there when it was made, and
+  # it drops one for good after an open fails with "no device". The single context therefore never saw a bridge that
+  # enumerated after hardwared started (the bridge comes up about when hardwared does) or that dropped off the bus
+  # once, and there was no chestnutState until the next boot. A parked re-enumeration reproduces it: the old context
+  # never finds the bridge again, a new one finds it at once. The extra bus scan runs once a second, and only while
+  # the bridge is in sysfs but not open.
+  context = handle = None
+  failures = 0
+  try:
+    while not end_event.is_set():
+      if handle is None:
+        devices = [d for d in get_usb_state() if is_chestnut_usb_id(d['vendorId'], d['productId']) and
+                   d['product'] == CHESTNUT_USB_PRODUCT]
+        if len(devices) == 1:
+          reason = "not found by libusb"
+          try:
+            if context is not None:
+              context.close()
+            context = usb1.USBContext()
+            context.open()
+            handle = context.openByVendorIDAndProductID(devices[0]['vendorId'], devices[0]['productId'], skip_on_error=True)
+          except usb1.USBError as e:
+            reason = repr(e)
+          if handle is not None:
+            if failures:
+              cloudlog.event("chestnut telemetry opened", failed_attempts=failures)
+            failures = 0
+          else:
+            failures += 1
+            if failures % 60 == 1:   # the first failure, then once a minute (VBSM_LOG_LEVEL: no error kwarg)
+              cloudlog.event("chestnut telemetry open failed", attempts=failures, reason=reason,
+                             dev=f"{devices[0]['busnum']}-{devices[0]['devnum']}")
       if handle is not None:
-        handle.close()
+        sm.update(0)
+        gpu_valid = sm.alive['chestnutGpuState'] and sm.valid['chestnutGpuState']
+        msg = read_chestnut_state(handle, sm['chestnutGpuState'] if gpu_valid else None)
+        if not msg.valid:
+          handle.close()
+          handle = None
+        msg.valid &= not sm.seen['chestnutGpuState'] or gpu_valid
+        pm.send('chestnutState', msg)
+      end_event.wait(1 / SERVICE_LIST['chestnutState'].frequency if handle is not None else 1.)
+  finally:
+    if handle is not None:
+      handle.close()
+    if context is not None:
+      context.close()
