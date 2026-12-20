@@ -120,6 +120,31 @@ class FrameMeta:
       self.frame_id, self.timestamp_sof, self.timestamp_eof = vipc.frame_id, vipc.timestamp_sof, vipc.timestamp_eof
 
 
+def turn_history_mapped(queue) -> bool:
+  """VBSM_GPU_TURN_CLEAR: True when the queue's buffer has a host mapping, so a zero-copy as_memoryview() hands
+  back the buffer itself. The eGPU's buffers (AMD over USB) have none: tinygrad's as_memoryview then builds and runs a
+  copy program on modeld's main loop, mid-drive, and hands back a COPY, so upstream's clear never reached the GPU.
+  Any doubt reads as no mapping: skipping the clear is what every model did before 2026-12-18."""
+  try:
+    return queue.uop.buffer._host_mv() is not None
+  except Exception:
+    return False
+
+
+_turn_clear_skips: set[tuple[str, str]] = set()
+
+
+def turn_clear_skipped(name: str, queue) -> None:
+  """VBSM_GPU_TURN_CLEAR: one event per queue and device per process, so a drive's log shows the eGPU took the skip."""
+  try:
+    device = str(queue.device)
+  except Exception:
+    device = "?"
+  if (name, device) not in _turn_clear_skips:
+    _turn_clear_skips.add((name, device))
+    cloudlog.event("turn desire clear skipped", queue=name, device=device, reason="no host mapping")  # VBSM_LOG_LEVEL
+
+
 class ModelState(ModelStateBase):
   inputs: dict[str, np.ndarray]
   prev_desire: np.ndarray
@@ -189,6 +214,11 @@ class ModelState(ModelStateBase):
   def clear_turn_desire(self) -> None:
     for name, queue in self.adapter.input_queues.items():
       if 'desire' in name and queue.shape[-1] == self.constants.DESIRE_LEN:
+        # VBSM_GPU_TURN_CLEAR: only through a host mapping. The eGPU's queues have none, and there the clear stalled
+        # modeld 0.2-1.2 s at a drive's first turn (Driving Model Lagging, a false Big Model Failed) to change a copy
+        if not turn_history_mapped(queue):
+          turn_clear_skipped(name, queue)
+          continue
         # written through the host mapping: a tensor op here compiles a kernel mid-drive, ~0.5 s on the first turn
         history = np.frombuffer(queue.uop.buffer.as_memoryview(allow_zero_copy=True), dtype=queue.dtype.fmt).reshape(queue.shape)
         history[..., [log.Desire.turnLeft, log.Desire.turnRight]] = 0
