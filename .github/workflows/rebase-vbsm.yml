@@ -312,6 +312,16 @@ jobs:
           count 'raise RuntimeError("model output not finite")' "$M" 1
           count 'if self.nan_failures > CHESTNUT_RECOVER_NAN_MAX:' "$M" 1
           count 'cloudlog.event("chestnut recovery step"' "$M" 1
+          # VBSM_GPU_TURN_CLEAR (MODS.md s4, 2026-12-19): upstream's clear_turn_desire (sunnypilot #2205) zeroes the turn
+          # desire history through as_memoryview(allow_zero_copy=True). The eGPU's buffers have no host mapping, so tinygrad
+          # built and ran a copy program on modeld's loop (0.2-1.2 s at a drive's first turn: Driving Model Lagging, a false
+          # Big Model Failed) and cleared a copy. The skip stays in front of that write, it stays the only zero-copy write
+          # in modeld, and tinygrad keeps the method it asks (renamed, it reads as no mapping and skips the SoC model too)
+          check VBSM_GPU_TURN_CLEAR "$M"
+          count 'if not turn_history_mapped(queue):' "$M" 1
+          count 'return queue.uop.buffer._host_mv() is not None' "$M" 1
+          count 'as_memoryview(allow_zero_copy=True)' "$M" 1
+          count 'def _host_mv(self) -> memoryview|None:' tinygrad_repo/tinygrad/device.py 1
           # the fork's rules around it: session gate, final-at-once outcomes (blocking write), product-gated USB
           # traffic, firmware gate, cold-cache budget, exact-proctitle wedge match with a cycle grace, ROM guard
           check 'respawned = CHESTNUT and loading_prev is not None' "$M"
