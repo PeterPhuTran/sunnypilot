@@ -284,6 +284,17 @@ def seam(path, text, why, count=None):
   n = (b or "").count(text)
   if b is None or (n == 0 if count is None else n != count):
     err(f"upstream seam changed: {path} has {n} x {text!r} ({why}); review the fork's GPU layer, then update this check")
+# VBSM_GPU_INVALIDATE (MODS.md s4): both barriers wait for the running kernels before they invalidate, and tinygrad's queue
+# builder still opens every queue with memory_barrier and puts exec_barrier in front of a call that needs an earlier one
+AMDQ, HCQ = "tinygrad_repo/tinygrad/runtime/ops_amd.py", "tinygrad_repo/tinygrad/runtime/support/hcq2.py"
+CS_FLUSH = "    self.pkt3(self.pm4.PACKET3_EVENT_WRITE, self.pm4.EVENT_TYPE(self.soc.CS_PARTIAL_FLUSH) | self.pm4.EVENT_INDEX(EVENT_INDEX_PARTIAL_FLUSH))\n"
+INV = "an invalidate under a running kernel gives wrong or NaN model outputs"
+seam(AMDQ, "  def exec_barrier(self):\n" + CS_FLUSH + "    self.acquire_mem(gli=0, gl2=0)\n", INV, 1)
+seam(AMDQ, "so let them finish first\n" + CS_FLUSH + "    req, done = hdp_flush_for(self.devs[0])\n", INV, 1)
+STALE = "without the per-dispatch invalidate a kernel relies on this barrier for fresh data"
+seam(HCQ, """for d in [dev, *sorted(ctx.peers.get((dev, queue), ()))]] + [ins("memory_barrier")]\n""", STALE, 1)
+seam(HCQ, """barrier = ctx.batch[tag], [ins("exec_barrier")] if tag in barriers else []\n""", STALE, 1)
+seam(HCQ, """return barrier + _wait_ins(ctx, call_waits[tag]) + [ins("memory_barrier")] * bool(call_waits[tag])""", STALE, 1)
 PK = "openpilot/common/params_keys.h"
 seam(PK, '{"ChestnutLoading", {CLEAR_ON_MANAGER_START | CLEAR_ON_OFFROAD_TRANSITION | CLEAR_ON_IGNITION_ON, BOOL}},',
      "modeld's session gate: ChestnutLoading set = an earlier modeld of this onroad session", 1)
