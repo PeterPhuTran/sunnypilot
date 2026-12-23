@@ -183,6 +183,8 @@ class AMDComputeQueue(HWQueue):
     self.pkt3(self.pm4.PACKET3_RELEASE_MEM, event_dw | cache_flags_dw, memsel_dw, addr_w, val_w, ctxid)
 
   def memory_barrier(self):
+    # VBSM_GPU_INVALIDATE: a wait on another queue says nothing about this queue's own kernels, so let them finish first
+    self.pkt3(self.pm4.PACKET3_EVENT_WRITE, self.pm4.EVENT_TYPE(self.soc.CS_PARTIAL_FLUSH) | self.pm4.EVENT_INDEX(EVENT_INDEX_PARTIAL_FLUSH))
     req, done = hdp_flush_for(self.devs[0])
     self.wait_reg_mem(reg=req.addr[0], reg_done=done.addr[0], value=(m:=req.fields_mask('cp2')), mask=m, op=WAIT_REG_MEM_FUNCTION_EQ)
     self.acquire_mem()
@@ -420,7 +422,6 @@ class AMDComputeQueue(HWQueue):
     dispatch_init = self.gc.regCOMPUTE_DISPATCH_INITIATOR.encode(
       **({'cs_w32_en': int(data.wave32)} if self.gc.version[0] != 9 else {}), force_start_at_000=1, compute_shader_en=1)
     if data.private_segment_size: self.exec_barrier() # kernels share the scratch ring, each with its own TMPRING wave size
-    self.acquire_mem(gli=0, gl2=0)
     if self.pmc or self.sqtt: slot = self.prof_start(prg.arg, lib)
     self.wreg(self.gc.regCOMPUTE_PGM_LO, prog_addr >> 8)
     self.wreg(self.gc.regCOMPUTE_PGM_RSRC1, data.rsrc1, data.rsrc2)
@@ -438,8 +439,13 @@ class AMDComputeQueue(HWQueue):
     if self.sqtt: self.pkt3(self.pm4.PACKET3_EVENT_WRITE, self.pm4.EVENT_TYPE(self.soc.THREAD_TRACE_MARKER) | self.pm4.EVENT_INDEX(0))
     if self.pmc or self.sqtt: self.prof_stop(slot)
 
+  # VBSM_GPU_INVALIDATE: caches are invalidated only while no kernel runs. Upstream invalidates before every dispatch, but
+  # kernels between two barriers overlap, and an invalidate under a running kernel now and then makes the next one compute
+  # wrong or NaN values on the eGPU (commaai/tinygrad#8). A kernel that needs another's output always has this barrier (or
+  # the queue's opening memory_barrier) in front of it, so nothing reads stale data without the per-dispatch invalidate
   def exec_barrier(self):
     self.pkt3(self.pm4.PACKET3_EVENT_WRITE, self.pm4.EVENT_TYPE(self.soc.CS_PARTIAL_FLUSH) | self.pm4.EVENT_INDEX(EVENT_INDEX_PARTIAL_FLUSH))
+    self.acquire_mem(gli=0, gl2=0)
 
   def wait(self, signal:UOp, value:UOp): self.wait_reg_mem(value.cast(dtypes.uint32), mem=signal.getaddr(self.devs))
 

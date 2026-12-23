@@ -43,6 +43,7 @@
     "openpilot/selfdrive/ui/mici/layouts/settings/device/device_layout.py",
     "openpilot/selfdrive/ui/mici/onroad/confidence_ball.py",
     "openpilot/common/version.h",
-    "openpilot/selfdrive/modeld/modeld.py"
+    "openpilot/selfdrive/modeld/modeld.py",
+    "tinygrad_repo/tinygrad/runtime/ops_amd.py"
   ]
 }

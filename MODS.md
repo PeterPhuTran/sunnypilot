@@ -682,6 +682,23 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   skips a queue without a host mapping and logs `turn desire clear skipped` (once per queue and device per process).
   The big model behaves as it did up to 2026-12-17; the SoC model keeps upstream's clear. A zero-copy write that
   reaches the eGPU would need a kernel compiled at load time and a parked bench test with the eGPU powered.
+- **Cache invalidates only while no kernel runs** (`VBSM_GPU_INVALIDATE`, `tinygrad_repo/tinygrad/runtime/ops_amd.py`,
+  2026-12-22): the cause of `model output not finite` on the eGPU (2026-12-16 on Springbock, 2026-12-22 on Impala v1.2;
+  link, supply and temperature normal both times). Upstream tinygrad puts a cache invalidate in front of every dispatch.
+  Kernels between two barriers overlap, so it can land while the previous kernel still runs, and now and then the next
+  one computes wrong or NaN values. comma found it on their test rack: 10 bad results in ~1.18M runs, 0 in ~1.28M with
+  the invalidate moved behind the barrier (commaai/tinygrad#8, in openpilot since commaai/openpilot#39712). sunnypilot
+  staging `da4d7a00` does not have it. In the command lists this car had built, 153-195 of ~490-560 invalidates per frame
+  could hit a running kernel. The fork moves the invalidate from `exec()` into `exec_barrier()`, behind its flush, and
+  goes one step past comma's change: `memory_barrier()` also waits for this queue's kernels first, because after a wait
+  on the copy queue they may still run (8-11 per frame). Now no invalidate can overlap a kernel.
+  Every selectable eGPU model is covered without a new download: a plain model file holds kernels and weights only, the
+  command list is built on the device, and its cache keys on the tinygrad source, so the first load of each model after
+  this change is cold (`VBSM_GPU_COLDCACHE`). `VBSM_GPU_RECOVER` stays as the net for whatever else makes a non-finite
+  output. **At the next tinygrad bump** the port stops on this file: newer tinygrad rewrites these functions, with or
+  without comma's change. If the new version has it (`acquire_mem` after the flush in `mec_exec_barrier`, none in
+  `mec_exec`), take upstream's file and retire this mod, after checking whether its `memory_barrier` still invalidates
+  without a flush. If not, apply the same three edits to the new functions.
 
 ### 5. Driver HUD — `VBSM_HUD`
 - Experimental mode (retired 2026-10-19): upstream b50b82f9 made the e2e plan permanent and deleted the
@@ -991,7 +1008,7 @@ upstream sunnypilot plus openpilot's own edit, with no fork marker, and sunnypil
   shows; a SET at engage changes the speed in the same moment and keeps it. Offroad the slot never shows the icon.
   The orange icon (60 px with its "!") fits the 72 px panel.
 
-## Managed files (43) and markers
+## Managed files (44) and markers
 
 | File | Mods | Markers |
 |---|---|---|
@@ -1013,6 +1030,7 @@ upstream sunnypilot plus openpilot's own edit, with no fork marker, and sunnypil
 | `openpilot/sunnypilot/modeld_v2/modeld.py` | §4 cap, upstream retry + session gate, readiness, 12 V grace, cold-boot wait, cold cache, firmware gate, in-session recovery, turn-desire clear; §3 exit; §6 levels | `VBSM_GPU_PPT`, `VBSM_GPU_FALLBACK`, `VBSM_GPU_READY`, `VBSM_GPU_12V_GRACE`, `VBSM_GPU_COLDWAIT`, `VBSM_GPU_COLDCACHE`, `VBSM_GPU_FW_GATE`, `VBSM_GPU_RECOVER`, `VBSM_GPU_TURN_CLEAR`, `VBSM_EXIT`, `VBSM_LOG_LEVEL` |
 | `openpilot/system/hardware/hardwared.py` | §2b park, §3 boot cause, §4 idle power + flash hold + cycle guard, §6 shutdown debounce + rails/flash log level | `VBSM_GPU_IDLE`, `VBSM_CYCLE_GUARD`, `VBSM_PARK`, `VBSM_LOG_LEVEL`, `VBSM_BOOTCAUSE` |
 | `openpilot/system/hardware/chestnut/monitoring.py` | §4 telemetry reconnect | `VBSM_GPU_TELEMETRY` |
+| `tinygrad_repo/tinygrad/runtime/ops_amd.py` | §4 cache invalidates only while no kernel runs | `VBSM_GPU_INVALIDATE` |
 | `openpilot/selfdrive/pandad/pandad.py` | §2b parkwatch window + park events; §3 boot health | `VBSM_PARKWATCH`, `VBSM_BOOTCAUSE` |
 | `openpilot/sunnypilot/parkwatchd.py` | §2b (additive file) | — |
 | `openpilot/system/hardware/power_monitoring.py` | §2b parked energy budget | `VBSM_PARK` |
