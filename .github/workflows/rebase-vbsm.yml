@@ -322,6 +322,14 @@ jobs:
           count 'return queue.uop.buffer._host_mv() is not None' "$M" 1
           count 'as_memoryview(allow_zero_copy=True)' "$M" 1
           count 'def _host_mv(self) -> memoryview|None:' tinygrad_repo/tinygrad/device.py 1
+          # VBSM_GPU_INVALIDATE (MODS.md s4, 2026-12-22): the eGPU's compute queue invalidates caches only behind a flush,
+          # never in front of a dispatch: kernels between two barriers overlap, and an invalidate under a running one now
+          # and then makes the next compute wrong or NaN values ("model output not finite"; commaai/tinygrad#8). One
+          # invalidate in exec_barrier, one in memory_barrier, no third; vbsm_verify's SEAMS pin both bodies and the
+          # barriers tinygrad's queue builder places, which the fix relies on
+          G=tinygrad_repo/tinygrad/runtime/ops_amd.py
+          check VBSM_GPU_INVALIDATE "$G"
+          count 'self.acquire_mem(' "$G" 2
           # the fork's rules around it: session gate, final-at-once outcomes (blocking write), product-gated USB
           # traffic, firmware gate, cold-cache budget, exact-proctitle wedge match with a cycle grace, ROM guard
           check 'respawned = CHESTNUT and loading_prev is not None' "$M"
