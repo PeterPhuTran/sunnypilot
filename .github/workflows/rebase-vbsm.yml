@@ -230,11 +230,16 @@ jobs:
           check VBSM_REVERSE_CAM "$A"
           check VBSM_REVERSE_CAM openpilot/selfdrive/ui/mici/layouts/settings/driving.py
           check ReverseAlertRenderer "$A"
-          # VBSM_DM3D (MODS.md s13): the comma 3 face in the side panel. The road view falls back to the dmoji if the
-          # face cannot be built, so lost wiring would be silent; vbsm_verify's IMPORT and ASSET cover the face's parts
-          check VBSM_DM3D        "$A"
-          check VBSM_DM3D        openpilot/selfdrive/ui/mici/onroad/driver_state_3d.py
-          count 'self._driver_state_renderer = DriverState3DRenderer(background=False)' "$A" 1
+          # VBSM_DMDOT (MODS.md s13): the driver-monitoring circle and dot in the side panel. The road view falls back to
+          # the dmoji if the dot cannot be built, so lost wiring would be silent; vbsm_verify's IMPORT covers its parts.
+          # The circle's edge is the policy's own limit, so the constants it reads must still exist
+          check VBSM_DMDOT       "$A"
+          check VBSM_DMDOT       openpilot/selfdrive/ui/mici/onroad/driver_state_dot.py
+          count 'self._driver_state_renderer = DriverStateDotRenderer()' "$A" 1
+          absent VBSM_DM3D       "$A"
+          for k in _POSE_YAW_THRESHOLD_SLACK _POSE_PITCH_THRESHOLD_SLACK _YAW_MIN_OFFSET _YAW_MAX_OFFSET _PITCH_MIN_OFFSET _PITCH_MAX_OFFSET; do
+            check "self.$k = " openpilot/selfdrive/monitoring/policy.py
+          done
           # the eGPU icon pops up in the side panel's set-speed slot only (not also in the camera view), and +/- ends
           # the pop-up after the SET-at-engage grace (MODS.md s13)
           count 'self._draw_model_source(rect)' "$H" 1
