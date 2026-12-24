@@ -729,7 +729,8 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   (the wheel dims while disengaged and turns green when engaged; the dmoji sits above it and is never covered), so the
   fork's wheel and dmoji code is gone. The eGPU icon still lingers 6 s after a state change (upstream 2.5 s) so its
   color is readable (`CHESTNUT_PERSISTENCE`); since 2026-12-16 it pops up in the set-speed slot (§13), not in the
-  camera view's bottom-left corner. Since 2026-12-16 the dmoji itself is replaced by the comma 3's face (§13).
+  camera view's bottom-left corner. The dmoji itself is replaced too: by the comma 3's face from
+  2026-12-16, by a circle and a dot since 2026-12-24 (§13).
 - **raylib_nb** (2026-11-29): upstream's UI moved from `pyray` to `raylib_nb`, which takes only its own `Vector2`,
   `Rectangle` and `Color`: a plain tuple (a `MousePos` included) raises TypeError and crashes the UI. Fork code
   converts a touch position with `rl.Vector2(...)` as upstream's own code does.
@@ -980,22 +981,30 @@ upstream sunnypilot plus openpilot's own edit, with no fork marker, and sunnypil
   three-way merges, then the §12-only rows below can leave the manifest and this table. A carried file that equals
   upstream changes nothing, so this is tidying, not a fix.
 
-### 13. comma 3 driver-monitoring face and eGPU pop-up (2026-12-16)
-- **3D driver-monitoring face** (`VBSM_DM3D`, `mici/onroad/driver_state_3d.py`, `mici/onroad/augmented_road_view.py`):
-  the side panel's driver-monitoring icon is the comma 3's face again, in place of upstream's 2D dmoji.
-  `DriverState3DRenderer` imports the comma 3 renderer's face model and constants (`selfdrive/ui/onroad/driver_state.py`:
-  the 33 3D keypoints, the pose scales, the arc length and thickness) and draws them at 60/192 scale in the dmoji's
-  60 px spot: the face picture, the outline turned by `driverStateV2.faceOrientation`, and the two arcs that show where
-  the head points (thicker while it moves). As on the comma 3: green arcs while engaged and grey otherwise, 0.65
-  opacity while the camera policy is monitoring, 0.2 and flattened when it is not, and the pose updates once per
-  driverStateV2 message (20 Hz). It keeps the dmoji's interface and rules: hidden and shown the same way, dimmed
-  offroad and while disengaged, orange on a driver-distracted warning while engaged. The road view keeps upstream's
-  `DriverStateRenderer` import and falls back to the dmoji (logged) if the face cannot be imported or built, so the
-  UI never loses the icon; the dmoji file is untouched.
-  In the headless UI sim the outline and the arcs match the comma 3 renderer's at 60/192 scale to 0.0 px over five
-  poses; frame time 3.1 → 3.3 ms on the Pi 5 (the software renderer draws the outline and arcs as splines). If
-  upstream renames or removes the comma 3 module or its constants, the car shows the dmoji and the port's import
-  checks name the break.
+### 13. Driver-monitoring dot and eGPU pop-up (2026-12-16, dot since 2026-12-24)
+- **Driver-monitoring circle and dot** (`VBSM_DMDOT`, `mici/onroad/driver_state_dot.py`,
+  `mici/onroad/augmented_road_view.py`): the side panel's driver-monitoring icon is a white circle with a green dot that
+  moves in two dimensions with the driver's head, in place of upstream's 2D dmoji (and of the comma 3's 3D face,
+  `VBSM_DM3D`, that was here from 2026-12-16 to 2026-12-24).
+  - **Position**: `driverMonitoringState`'s head pitch and yaw, less the forward direction driver monitoring has learned
+    for this driver (clamped as the policy clamps it). Left, right, up and down are the driver's own; right-hand drive
+    is mirrored back. The middle is straight ahead. The circle is the policy's own head-turned limit (28.9 deg sideways,
+    18.5 deg up or down, read from `DRIVER_MONITOR_SETTINGS`), and past it the dot stays on the circle. The policy has
+    no upward limit, tightens the limit when a disengagement is likely and widens it in a turn, so the circle is close
+    to where it counts the head as turned away, not exact. Until the learned direction settles (the first seconds above
+    about 30 mph) the dot can sit off the middle.
+  - **States**: the dot is green while the camera policy is monitoring, grey (circle dimmed) while disengaged without
+    always-on monitoring, and gone when no face is seen or offroad. Circle and dot turn orange on a driver-distracted
+    warning while engaged, as the dmoji does.
+  - **Drawing**: triangle strips with a 1 px faded edge, because the CPU renderer does not smooth polygons or circles.
+  - It only reads driver monitoring's output. It keeps the dmoji's interface and rules (hidden, dimmed, under alerts),
+    and the road view keeps upstream's `DriverStateRenderer` import and falls back to the dmoji (logged) if the dot
+    cannot be imported or built, so the UI never loses the icon; the dmoji file is untouched. The cabin-camera preview
+    and the training screen still use the dmoji.
+
+  In the headless UI sim the dot lands within 0.1 px of the computed place for nine head poses. On 12 minutes of the
+  2026-12-24 drives' head-pose numbers it stays inside the circle: at the circle (median) while the policy flags the
+  head, a third of the way out otherwise. Frame time 3.3 ms on the Pi 5, as with the 3D face.
 - **eGPU pop-up in the set-speed slot** (`VBSM_HUD`, `mici/onroad/hud_renderer.py`): the eGPU icon moved from the
   camera view's bottom-left corner into the side panel's set-speed slot. On a state change and on engage it takes the
   place of the set speed (or the wheel), upright at the slot's center, for `CHESTNUT_PERSISTENCE` (6 s), then fades
@@ -1019,9 +1028,9 @@ upstream sunnypilot plus openpilot's own edit, with no fork marker, and sunnypil
 | `openpilot/selfdrive/selfdrived/selfdrived.py` | §1 chime, §4 big-model alerts + latch + settle gate + recovery ready | `VBSM_CHIME_HOLD`, `VBSM_CONFIG`, `VBSM_GPU_ALERTS`, `VBSM_SETTLE_GATE`, `VBSM_GPU_RECOVER`, `VBSM_HUD` |
 | `openpilot/sunnypilot/models/fetcher.py` | §6 offline fetch backoff | `VBSM_QUIET` |
 | `openpilot/selfdrive/ui/mici/layouts/settings/driving.py` | §1, §9, §11 settings | `BigConfigControl`, `VBSM_REVERSE_CAM`, `VBSM_CABIN_WB` |
-| `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | §1 preview, §9 reverse view, §10 hold to restart, §11 white balance, §13 3D face; §12 swipe revert | `BSM_STATE_PATH`, `VBSM_HUD`, `VBSM_REVERSE_CAM`, `VBSM_HOLD_RESTART`, `VBSM_CABIN_WB`, `VBSM_DM3D` |
+| `openpilot/selfdrive/ui/mici/onroad/augmented_road_view.py` | §1 preview, §9 reverse view, §10 hold to restart, §11 white balance, §13 circle and dot; §12 swipe revert | `BSM_STATE_PATH`, `VBSM_HUD`, `VBSM_REVERSE_CAM`, `VBSM_HOLD_RESTART`, `VBSM_CABIN_WB`, `VBSM_DMDOT` |
 | `openpilot/selfdrive/ui/mici/onroad/hud_renderer.py` | §5, §13 eGPU pop-up; §12 text shadow alpha | `VBSM_HUD` |
-| `openpilot/selfdrive/ui/mici/onroad/driver_state_3d.py` | §13 (additive file) | `VBSM_DM3D` |
+| `openpilot/selfdrive/ui/mici/onroad/driver_state_dot.py` | §13 (additive file) | `VBSM_DMDOT` |
 | `openpilot/selfdrive/ui/mici/layouts/home.py` | §5 parked voltage | `VBSM_HUD` |
 | `openpilot/system/athena/athenad.py` | §2; §6 oversized-log skip; §12 clips offroad only | `VBSM_PRIVACY`, `VBSM_QUIET` |
 | `openpilot/sunnypilot/modeld_v2/modeld.py` | §4 cap, upstream retry + session gate, readiness, 12 V grace, cold-boot wait, cold cache, firmware gate, in-session recovery; §3 exit; §6 levels | `VBSM_GPU_PPT`, `VBSM_GPU_FALLBACK`, `VBSM_GPU_READY`, `VBSM_GPU_12V_GRACE`, `VBSM_GPU_COLDWAIT`, `VBSM_GPU_COLDCACHE`, `VBSM_GPU_FW_GATE`, `VBSM_GPU_RECOVER`, `VBSM_EXIT`, `VBSM_LOG_LEVEL` |
@@ -1045,7 +1054,7 @@ upstream sunnypilot plus openpilot's own edit, with no fork marker, and sunnypil
 | `openpilot/common/version.h` | §12 `COMMA_VERSION` "1.0" | — |
 | `openpilot/selfdrive/modeld/modeld.py` | §12 stock runner's recurrent-state fix | — |
 
-Retired: `VBSM_GPU_TURN_CLEAR` (§4, 2026-12-23, sunnypilot #2217 clears the turn desire on the eGPU itself); `VBSM_VIPC_POOL` and `mici/onroad/cameraview.py` (§8, 2026-11-29, upstream's camera view pools its
+Retired: `VBSM_DM3D` and `mici/onroad/driver_state_3d.py` (§13, 2026-12-24, the circle and dot replace the comma 3 face); `VBSM_GPU_TURN_CLEAR` (§4, 2026-12-23, sunnypilot #2217 clears the turn desire on the eGPU itself); `VBSM_VIPC_POOL` and `mici/onroad/cameraview.py` (§8, 2026-11-29, upstream's camera view pools its
 clients); the HUD's dimmed wheel and relocated dmoji (§5, 2026-11-29, upstream's side panel); the eGPU retry family (§4, 2026-10-19, upstream's retry adopted): `VBSM_GPU_KICK`, `VBSM_GPU_KICK_ARMED`,
 `VBSM_GPU_RETRY`, `VBSM_GPU_KICK_REQUEST`, `VBSM_GPU_LATE`, `VBSM_GPU_LOCK_RETRY`, `VBSM_GPU_HUD_TAP`, the load-fail
 ladder, the veto and strike files, and hardwared's `Offroad_ChestnutUncompiled` filter (upstream removed the alert);
