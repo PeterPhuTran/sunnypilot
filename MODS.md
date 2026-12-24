@@ -671,17 +671,14 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   when it starts while the bridge is gone. The extra bus scan runs once a second, and only while the bridge is in
   sysfs but not open. An open that keeps failing logs `chestnut telemetry open failed` (the first time, then once a
   minute), and the open that follows logs `chestnut telemetry opened`. Upstream's copy has the same single context.
-- **Turn-desire clear, SoC model only** (`VBSM_GPU_TURN_CLEAR`, `modeld_v2/modeld.py`, 2026-12-19): upstream
-  sunnypilot #2205 (in staging `997f88c8`, deployed here 2026-12-18) clears the turn bits from a model's desire
-  history once a turn ends, so the model stops steering on a stale turn pulse. It writes them through
-  `as_memoryview(allow_zero_copy=True)`, which is a view only where the buffer has a host mapping (the SoC model's
-  QCOM queues). The eGPU's queues (AMD over USB) have none, and tinygrad then builds and runs a copy program on
-  modeld's loop and hands back a copy. So on the big model the clear stalled modeld once per drive, shortly after the
-  first turn ended (0.2 s gaps = `Driving Model Lagging`; 1.2 s gaps = a false `Big Model Failed`, the eGPU itself fine),
-  and changed nothing on the GPU. Seen on 8 of 13 drives on 2026-12-18/19, on none of the 7 before. The clear now
-  skips a queue without a host mapping and logs `turn desire clear skipped` (once per queue and device per process).
-  The big model behaves as it did up to 2026-12-17; the SoC model keeps upstream's clear. A zero-copy write that
-  reaches the eGPU would need a kernel compiled at load time and a parked bench test with the eGPU powered.
+- **Turn-desire clear, SoC model only** (`VBSM_GPU_TURN_CLEAR`, 2026-12-19, RETIRED 2026-12-23: fixed upstream).
+  sunnypilot #2205 clears the turn bits from a model's desire history once a turn ends, so the model stops steering on a
+  stale turn pulse. On the eGPU it did that through a host copy, which stalled modeld at a drive's first turn and never
+  reached the GPU, so the fork skipped it there. sunnypilot #2217 (staging `a71c3256`) does the clear on the eGPU with a
+  small program built while the big model loads, and runs it in front of the next model run, inside the `try` that falls
+  back to the SoC model. So the big model now gets the clear too; up to here it never had it. With
+  `VBSM_GPU_RECOVER`: `warmup()` takes its reference before it builds the clear, and a clear that fails counts as a
+  big-model failure like any other.
 - **Cache invalidates only while no kernel runs** (`VBSM_GPU_INVALIDATE`, `tinygrad_repo/tinygrad/runtime/ops_amd.py`,
   2026-12-22): the cause of `model output not finite` on the eGPU (2026-12-16 on Springbock, 2026-12-22 on Impala v1.2;
   link, supply and temperature normal both times). Upstream tinygrad puts a cache invalidate in front of every dispatch.
@@ -1027,7 +1024,7 @@ upstream sunnypilot plus openpilot's own edit, with no fork marker, and sunnypil
 | `openpilot/selfdrive/ui/mici/onroad/driver_state_3d.py` | §13 (additive file) | `VBSM_DM3D` |
 | `openpilot/selfdrive/ui/mici/layouts/home.py` | §5 parked voltage | `VBSM_HUD` |
 | `openpilot/system/athena/athenad.py` | §2; §6 oversized-log skip; §12 clips offroad only | `VBSM_PRIVACY`, `VBSM_QUIET` |
-| `openpilot/sunnypilot/modeld_v2/modeld.py` | §4 cap, upstream retry + session gate, readiness, 12 V grace, cold-boot wait, cold cache, firmware gate, in-session recovery, turn-desire clear; §3 exit; §6 levels | `VBSM_GPU_PPT`, `VBSM_GPU_FALLBACK`, `VBSM_GPU_READY`, `VBSM_GPU_12V_GRACE`, `VBSM_GPU_COLDWAIT`, `VBSM_GPU_COLDCACHE`, `VBSM_GPU_FW_GATE`, `VBSM_GPU_RECOVER`, `VBSM_GPU_TURN_CLEAR`, `VBSM_EXIT`, `VBSM_LOG_LEVEL` |
+| `openpilot/sunnypilot/modeld_v2/modeld.py` | §4 cap, upstream retry + session gate, readiness, 12 V grace, cold-boot wait, cold cache, firmware gate, in-session recovery; §3 exit; §6 levels | `VBSM_GPU_PPT`, `VBSM_GPU_FALLBACK`, `VBSM_GPU_READY`, `VBSM_GPU_12V_GRACE`, `VBSM_GPU_COLDWAIT`, `VBSM_GPU_COLDCACHE`, `VBSM_GPU_FW_GATE`, `VBSM_GPU_RECOVER`, `VBSM_EXIT`, `VBSM_LOG_LEVEL` |
 | `openpilot/system/hardware/hardwared.py` | §2b park, §3 boot cause, §4 idle power + flash hold + cycle guard, §6 shutdown debounce + rails/flash log level | `VBSM_GPU_IDLE`, `VBSM_CYCLE_GUARD`, `VBSM_PARK`, `VBSM_LOG_LEVEL`, `VBSM_BOOTCAUSE` |
 | `openpilot/system/hardware/chestnut/monitoring.py` | §4 telemetry reconnect | `VBSM_GPU_TELEMETRY` |
 | `tinygrad_repo/tinygrad/runtime/ops_amd.py` | §4 cache invalidates only while no kernel runs | `VBSM_GPU_INVALIDATE` |
@@ -1048,7 +1045,7 @@ upstream sunnypilot plus openpilot's own edit, with no fork marker, and sunnypil
 | `openpilot/common/version.h` | §12 `COMMA_VERSION` "1.0" | — |
 | `openpilot/selfdrive/modeld/modeld.py` | §12 stock runner's recurrent-state fix | — |
 
-Retired: `VBSM_VIPC_POOL` and `mici/onroad/cameraview.py` (§8, 2026-11-29, upstream's camera view pools its
+Retired: `VBSM_GPU_TURN_CLEAR` (§4, 2026-12-23, sunnypilot #2217 clears the turn desire on the eGPU itself); `VBSM_VIPC_POOL` and `mici/onroad/cameraview.py` (§8, 2026-11-29, upstream's camera view pools its
 clients); the HUD's dimmed wheel and relocated dmoji (§5, 2026-11-29, upstream's side panel); the eGPU retry family (§4, 2026-10-19, upstream's retry adopted): `VBSM_GPU_KICK`, `VBSM_GPU_KICK_ARMED`,
 `VBSM_GPU_RETRY`, `VBSM_GPU_KICK_REQUEST`, `VBSM_GPU_LATE`, `VBSM_GPU_LOCK_RETRY`, `VBSM_GPU_HUD_TAP`, the load-fail
 ladder, the veto and strike files, and hardwared's `Offroad_ChestnutUncompiled` filter (upstream removed the alert);
