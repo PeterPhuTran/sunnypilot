@@ -289,6 +289,19 @@ conflict blocks) plus a rename. Substantive changes to the fork layer:
 - Guards added to the port's verify step (master): tinygrad imports and keyword arguments of upstream callables in
   managed files are checked like the openpilot imports already were.
 
+#### Port note — 2026-12-29 onto sunnypilot `ec1e0def` (2027.001.000, AGNOS 20.8-sunnypilot.2)
+Upstream brought comma three (tici) support back (#2222) and changed five managed files. The daily port stopped on
+2026-12-28 and 12-29 with two conflicts.
+- AGNOS `20.8-sunnypilot.1` -> `20.8-sunnypilot.2` (new boot and system images, the same two-reboot swap as 12-10).
+- `pandad.py`: upstream added a comma three branch to the reset ladder, where the fork has the parkwatch handback (§2b).
+  Order now: handback, comma three, stock even/odd ladder. On the comma four the calls are the same as before. pandad
+  gets the panda's serial as an argument on the comma three only; the fork still waits through `_supervise()`.
+- `ops_amd.py`: upstream took over the main part of `VBSM_GPU_INVALIDATE` (§4). The code is unchanged for the fork.
+- Clean merges: `selfdrived.py` (loggerd may die on a comma three with NVMe), `hardwared.py` (the "unsupported branch"
+  start block for the comma three is gone), `updated.py` (OS manifest picked by device).
+- Not managed, noted: new panda firmware (flashed at the first start) and a new `pandad` binary; tinygrad's compiler
+  changed its half-float image handling, so the boot caches are rebuilt and the first drive is a cold load.
+
 #### Port note — 2026-12-10 onto sunnypilot `5bdbed61` (AGNOS 20.8-sunnypilot.1)
 Upstream changed six managed files and the daily port stopped on 2026-12-08 and 12-10 with two conflicts. Changes to
 the fork layer:
@@ -692,7 +705,9 @@ path in August 2026; a 2026-10-21 fit of car-bus minus dock voltage against dock
   Every selectable eGPU model is covered without a new download: a plain model file holds kernels and weights only, the
   command list is built on the device, and its cache keys on the tinygrad source, so the first load of each model after
   this change is cold (`VBSM_GPU_COLDCACHE`). `VBSM_GPU_RECOVER` stays as the net for whatever else makes a non-finite
-  output. **At the next tinygrad bump** the port stops on this file: newer tinygrad rewrites these functions, with or
+  output. **Since 2026-12-29** (staging `ec1e0def`) sunnypilot has comma's half itself: `exec()` no longer invalidates and
+  `exec_barrier()` does it behind the flush. Only the flush in `memory_barrier()` is still the fork's.
+  **At the next tinygrad bump** the port stops on this file: newer tinygrad rewrites these functions, with or
   without comma's change. If the new version has it (`acquire_mem` after the flush in `mec_exec_barrier`, none in
   `mec_exec`), take upstream's file and retire this mod, after checking whether its `memory_barrier` still invalidates
   without a flush. If not, apply the same three edits to the new functions.

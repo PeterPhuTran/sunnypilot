@@ -439,10 +439,7 @@ class AMDComputeQueue(HWQueue):
     if self.sqtt: self.pkt3(self.pm4.PACKET3_EVENT_WRITE, self.pm4.EVENT_TYPE(self.soc.THREAD_TRACE_MARKER) | self.pm4.EVENT_INDEX(0))
     if self.pmc or self.sqtt: self.prof_stop(slot)
 
-  # VBSM_GPU_INVALIDATE: caches are invalidated only while no kernel runs. Upstream invalidates before every dispatch, but
-  # kernels between two barriers overlap, and an invalidate under a running kernel now and then makes the next one compute
-  # wrong or NaN values on the eGPU (commaai/tinygrad#8). A kernel that needs another's output always has this barrier (or
-  # the queue's opening memory_barrier) in front of it, so nothing reads stale data without the per-dispatch invalidate
+  # invalidating while an earlier kernel still runs sometimes gives the next kernel wrong results on gfx1200 over USB
   def exec_barrier(self):
     self.pkt3(self.pm4.PACKET3_EVENT_WRITE, self.pm4.EVENT_TYPE(self.soc.CS_PARTIAL_FLUSH) | self.pm4.EVENT_INDEX(EVENT_INDEX_PARTIAL_FLUSH))
     self.acquire_mem(gli=0, gl2=0)
