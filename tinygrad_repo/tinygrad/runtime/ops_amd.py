@@ -183,6 +183,8 @@ class AMDComputeQueue(HWQueue):
     self.pkt3(self.pm4.PACKET3_RELEASE_MEM, event_dw | cache_flags_dw, memsel_dw, addr_w, val_w, ctxid)
 
   def memory_barrier(self):
+    # VBSM_GPU_INVALIDATE: a wait on another queue says nothing about this queue's own kernels, so let them finish first
+    self.pkt3(self.pm4.PACKET3_EVENT_WRITE, self.pm4.EVENT_TYPE(self.soc.CS_PARTIAL_FLUSH) | self.pm4.EVENT_INDEX(EVENT_INDEX_PARTIAL_FLUSH))
     req, done = hdp_flush_for(self.devs[0])
     self.wait_reg_mem(reg=req.addr[0], reg_done=done.addr[0], value=(m:=req.fields_mask('cp2')), mask=m, op=WAIT_REG_MEM_FUNCTION_EQ)
     self.acquire_mem()
@@ -437,9 +439,9 @@ class AMDComputeQueue(HWQueue):
     if self.sqtt: self.pkt3(self.pm4.PACKET3_EVENT_WRITE, self.pm4.EVENT_TYPE(self.soc.THREAD_TRACE_MARKER) | self.pm4.EVENT_INDEX(0))
     if self.pmc or self.sqtt: self.prof_stop(slot)
 
+  # invalidating while an earlier kernel still runs sometimes gives the next kernel wrong results on gfx1200 over USB
   def exec_barrier(self):
     self.pkt3(self.pm4.PACKET3_EVENT_WRITE, self.pm4.EVENT_TYPE(self.soc.CS_PARTIAL_FLUSH) | self.pm4.EVENT_INDEX(EVENT_INDEX_PARTIAL_FLUSH))
-    # invalidating while an earlier kernel still runs sometimes gives the next kernel wrong results on gfx1200 over USB
     self.acquire_mem(gli=0, gl2=0)
 
   def wait(self, signal:UOp, value:UOp): self.wait_reg_mem(value.cast(dtypes.uint32), mem=signal.getaddr(self.devs))
